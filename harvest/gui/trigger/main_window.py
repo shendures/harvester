@@ -304,7 +304,6 @@ class MainWindowTriggersSingle:
         # 있는지부터 먼저 확인해야 한다.
         if QSystemTrayIcon.isSystemTrayAvailable() and self.tray_manager.tray_icon.isVisible():
             self.hide()
-            self.tray_manager.show_message("알림", "프로그램이 트레이에서 실행 중입니다.")
             event.ignore()
         else:
             event.accept()

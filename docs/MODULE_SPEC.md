@@ -21,15 +21,17 @@
 
 ```
 Harvest/
+├─ README.md                # 프로젝트 소개 링크와 현재 버전
 ├─ main.py                  # 실행 진입점(freeze_support + harvest.app.main). PyInstaller 진입 스크립트 겸용
 ├─ harvest/
+│  ├─ __init__.py           # 버전(`__version__`)의 단일 기준
 │  ├─ app.py                # QApplication 구성, 단일 실행 감지, 레이아웃 선택
 │  ├─ core/                 # 공용·데이터 계층: conf, customized_settings, utility, preprocess, db_conn
 │  ├─ crawler/              # 크롤링: engine, glean, worker, scraper/(scrapy.cfg·settings·items·middlewares·pipelines·spiders/)
 │  ├─ gui/                  # GUI: style.py, layout/(single·multi), trigger/
 │  ├─ assets/               # combine-harvester.ico, icon/, generator_conditions.html
 │  └─ config/               # 수집 설정(git 미추적 데이터 + create_request_info.py 도구): request_info.json, render/ login/ refine/ env/(database.ini)
-├─ scripts/                 # build-exe.ps1(exe 빌드 단일 진입점, 매니페스트 산출 Python 내장), model-tuner-*
+├─ scripts/                 # build-exe.ps1(exe 빌드 단일 진입점, 매니페스트 산출 Python 내장), model-tuner.sh
 ├─ docs/                    # 프로젝트 문서 (Manual/: 사용자 매뉴얼 PDF)
 ```
 
