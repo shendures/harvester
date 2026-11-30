@@ -7,7 +7,7 @@
 > 표 안의 파일 경로·문서명은 작성 시점의 기록이므로 보존합니다(옛 `guidelines/` 문서는 2026-10-05에 `docs/`로 통합됐고, 최상위 `conf.py`·`layout/`·`trigger/`·`scraper/` 등은 2026-10-15에 `harvest/` 패키지로 옮겨졌습니다).
 
 - **최초 감사 일자**: 2026-07-03 ~ 2026-07-04 (조사 범위: 전체 소스 코드 약 16,200줄, 문서, Git 이력, 의존성, 보안)
-- **최신 갱신**: 2026-10-15
+- **최신 갱신**: 2026-11-30
 
 ---
 
@@ -57,6 +57,7 @@
 | 2026-10-20 | `<PR 예정>` | 수집 현황 종합 평가 — 결측값 데이터 비율 임계값 완화 | 직전 변경의 5%/20%는 빈 행이 일부 섞이는 사이트에서 지나치게 민감해, 사용자 요청으로 느슨한 기준으로 조정 | `SPEC_MISSING_VALUE` 주의 5%→20%, 문제 20%→50%(판정 로직·`point_ok` 동작은 `warn`을 읽으므로 변경 없음). `STATISTICS_EVALUATION.md` §3 표·§4 `point_ok` 설명 갱신 | `py_compile` 통과. PyQt6 등 스텁으로 `_judge_ratio` 직접 호출 확인(결과는 보고 참조). GUI 표시는 Windows 확인 필요 |
 | 2026-10-20 | `<PR 예정>` | 표 행 복사 기능 | 셀 1개 복사만 다중 블루프린트 목록에 있고, 나머지 표(수집 결과·정제 결과·통계·스케줄 등)에서는 값을 복사할 방법이 없었음 | 공용 `EqualSpacingTable`(`style.py`)에 `rows_as_text`·`copy_rows`·`add_copy_row_action`·`contextMenuEvent` 추가, `keyPressEvent`에서 Ctrl+C 처리. 선택 행(없으면 현재·우클릭 행)을 셀 텍스트 탭 구분·행 줄바꿈으로 복사하고 숨김 행·헤더는 제외. 자체 우클릭 메뉴가 있는 `multi/blueprint_list.py`·`trigger/session.py` 프록시 표에는 "행 복사" 항목 추가 | `py_compile` 통과. PyQt6 없이 가짜 표 객체로 `rows_as_text`·`_copy_target_rows` 호출 — 숨김 행 제외·빈 셀·범위 밖 행·정렬 순서 확인. Ctrl+C·우클릭 동작은 Windows 확인 필요 |
 | 2026-10-20 | `<PR 예정>` | 통계·표 코드 정리 | 종합 평가 개편 과정에서 쓰이지 않는 코드가 남음: 값이 항상 `False`인 `capped`(호출 0건, 삭제된 `_capped_note`를 가리키는 참조 포함), 모든 지표가 `False`인 `higher_is_better`, 같은 클립보드 복사 2줄의 중복 | `trigger/statistics.py`: `MetricVerdict.capped`·`_issue_notes` 분기 삭제, `MetricSpec.higher_is_better`와 `_ratio_level`·`_judge_ratio`의 반대 방향 분기·`_criteria_compare` 삭제("이상" 직접 표기), 사라진 `min_sessions_problem` 언급 주석 정리. `style.py`에 `copy_text()` 추가해 `multi/blueprint_list.py` 셀 복사와 행 복사가 공유, 불필요해진 import 제거. `STATISTICS_EVALUATION.md` §4 갱신 | 정리 전후 `_judge_ratio`(6개 지표 × 12개 표본 × 수집 0·1·3회)·`_issue_notes`·`metric_criteria_text`·`_absolved_text` 출력 229줄이 동일, `py_compile` 통과, 5개 파일 5,028줄 → 5,011줄. GUI 복사 동작은 Windows 확인 필요 |
+| 2026-11-30 | `chore/release-0.1.0` | 첫 버전 릴리스 `v0.1.0` | 릴리스 태그와 버전 파일이 없었음 | `harvest/__init__.py`에 `__version__`, 루트 `README.md`에 현재 버전 추가. 기준: initial release | 버전 값 import 확인 |
 
 \* 원문에 날짜가 명시되지 않아 최초 감사 기간(2026-07-03~07-04, 다음 명시적 날짜인 PR #10의 2026-07-05 이전)으로 추정한 값입니다.
 

@@ -21,8 +21,10 @@
 
 ```
 Harvest/
+├─ README.md                # 프로젝트 소개 링크와 현재 버전
 ├─ main.py                  # 실행 진입점(freeze_support + harvest.app.main). PyInstaller 진입 스크립트 겸용
 ├─ harvest/
+│  ├─ __init__.py           # 버전(`__version__`)의 단일 기준
 │  ├─ app.py                # QApplication 구성, 단일 실행 감지, 레이아웃 선택
 │  ├─ core/                 # 공용·데이터 계층: conf, customized_settings, utility, preprocess, db_conn
 │  ├─ crawler/              # 크롤링: engine, glean, worker, scraper/(scrapy.cfg·settings·items·middlewares·pipelines·spiders/)
