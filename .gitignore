@@ -234,3 +234,4 @@ _build_staging/
 /CLAUDE_KR.md
 AGENTS.md
 CLAUDE.md
+scripts/model-tuner.sh
