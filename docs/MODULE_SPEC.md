@@ -29,7 +29,7 @@ Harvest/
 │  ├─ gui/                  # GUI: style.py, layout/(single·multi), trigger/
 │  ├─ assets/               # combine-harvester.ico, icon/, generator_conditions.html
 │  └─ config/               # 수집 설정(git 미추적 데이터 + create_request_info.py 도구): request_info.json, render/ login/ refine/ env/(database.ini)
-├─ scripts/                 # build-exe.ps1(exe 빌드 단일 진입점, 매니페스트 산출 Python 내장), model-tuner-*
+├─ scripts/                 # build-exe.ps1(exe 빌드 단일 진입점, 매니페스트 산출 Python 내장), model-tuner.sh
 ├─ docs/                    # 프로젝트 문서 (Manual/: 사용자 매뉴얼 PDF)
 ```
 
