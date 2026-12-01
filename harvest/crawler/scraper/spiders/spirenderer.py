@@ -38,7 +38,9 @@ class HtmlSeleniumSpider(BaseExtractorSpider):
             conditions = self.request_info["conditions"]
             seq_no = self.request_info["seq_no"]
 
-            self.driver = engine.set_chrome_webdriver()
+            self.driver = engine.set_chrome_webdriver(
+                headless=self.settings.getbool("SELENIUM_HEADLESS"),
+            )
 
             # 로그인 인증이 필요하면, engine.get_scrapy_request()로 타겟 URL 요청을
             # 만들기 전에 반드시 먼저 로그인을 완료합니다. (로그인 전에 인증이

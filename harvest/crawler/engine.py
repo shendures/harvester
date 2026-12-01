@@ -196,7 +196,7 @@ def set_chrome_webdriver(headless=False):
     options = webdriver.ChromeOptions()
 
     if headless:
-        options.add_argument('headless')
+        options.add_argument('--headless')
     options.add_argument('window-size=1920x1080')
     options.add_argument("disable-gpu")
 

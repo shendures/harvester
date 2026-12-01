@@ -524,6 +524,8 @@ def set_scrapy_settings(settings_dict: dict):
     settings.set("CONCURRENT_REQUESTS",   settings_dict["threads"])
     settings.set("DOWNLOAD_DELAY",        settings_dict["delay"])
     settings.set("DOWNLOAD_TIMEOUT",      settings_dict.get("timeout", 10))
+    # 렌더링(html_render) 스파이더만 읽는다.
+    settings.set("SELENIUM_HEADLESS",     not settings_dict.get("show_browser", True))
 
     return settings
 

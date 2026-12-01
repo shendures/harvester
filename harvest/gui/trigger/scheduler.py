@@ -268,6 +268,10 @@ class SchedulerPageTriggers:
             blueprint = deepcopy(BlueprintStorage().read())
         self.sched_task.update(blueprint)
         self.sched_task.update(s)
+        # sched_task는 재사용되므로 이전 대상의 값이 남지 않게 매번 대입한다.
+        self.sched_task["show_browser"] = (
+            (blueprint.get("collect_settings") or {}).get("show_browser", True)
+        )
         self.schedule_run.emit(self.sched_task)
 
     def _register_timer(self, idx):
