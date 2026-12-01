@@ -17,21 +17,6 @@ import queue as _queue
 logger = logging.getLogger(__name__)
 
 
-def count_field_fill(records: list) -> tuple:
-    """추출된 레코드의 (전체 필드, 빈 필드, 값이 하나라도 있는 행) 수를 센다.
-    None·공백·null 표기는 빈 값이며, dict가 아닌 레코드는 건너뛴다."""
-    cells = empty = non_empty = 0
-    for record in records:
-        if not isinstance(record, dict):
-            continue
-        blanks = sum(1 for v in record.values()
-                     if v is None or (isinstance(v, str) and v.strip().lower() in ("", "none", "null", "n/a")))
-        cells += len(record)
-        empty += blanks
-        non_empty += len(record) > blanks
-    return cells, empty, non_empty
-
-
 class QueueWriter:
     """
     자식 프로세스의 sys.stdout / sys.stderr 를 multiprocessing.Queue 로
@@ -79,6 +64,9 @@ class MultiprocessWorker(QThread):
         self._skipped  = 0   # URL 불일치로 skip된 응답 수 (중복 응답 skip은 미포함)
         self._resp_times: list[float] = []
         self._request_results: dict[str, dict] = {}   # 요청 URL → 응답 결과(세션 이력의 요청 상세용)
+        # 페이지 규칙 URL은 미리 알 수 없어, 응답 URL을 이 정규식과 대조해 대상에 추가한다
+        self._page_patterns: list = []
+        self._paged_urls: list[str] = []
         self.total        = None
         self._started_at: datetime | None = None
         self.store     = DataStore()
@@ -106,11 +94,20 @@ class MultiprocessWorker(QThread):
         requested_urls: list[str] = []
         try:
             generated_urls = utility.generate_combined_urls(callback_url)
-            url_list       = set(generated_urls)
-            requested_urls = list(dict.fromkeys(generated_urls))  # 생성 순서 유지 + 중복 제거
-            total          = len(url_list)
+            if utility.has_page_rule(callback_url):
+                # 전체 페이지 수를 알 수 없으므로 total=0(미정)으로 둔다
+                self._page_patterns = [utility.page_url_regex(u) for u in generated_urls]
+                url_list       = set()
+                requested_urls = self._paged_urls
+                total          = 0
+            else:
+                url_list       = set(generated_urls)
+                requested_urls = list(dict.fromkeys(generated_urls))  # 생성 순서 유지 + 중복 제거
+                total          = len(url_list)
 
-            if total == 0:
+            if self._page_patterns:
+                self.log_message.emit("info", "페이지 수집 시작 — 데이터가 없을 때까지 요청")
+            elif total == 0:
                 logger.warning("[DEBUG][run] generate_combined_urls() 반환값이 비어 있음 — callback_url: %s", callback_url)
                 self.log_message.emit("warn", f"수집 대상 URL 생성 실패 — URL 설정 확인 필요 (대상: {callback_url})")
             else:
@@ -195,7 +192,12 @@ class MultiprocessWorker(QThread):
             self.log_message.emit("err", err_msg)
 
         finally:
-            self._emit_finished(callback_url, total, method, requested_urls)
+            url_count = total
+            if self._page_patterns:
+                url_count = len(url_list)
+                if self._running and self._done:
+                    self.progress.emit(self._done, self._done)
+            self._emit_finished(callback_url, url_count, method, requested_urls)
 
     def _settings_log_line(self) -> str:
         """수집 설정 카드의 값(Delay/Threads/Timeout/Retry/Auto Save/저장 대상)을 한 줄로 만듭니다."""
@@ -271,6 +273,10 @@ class MultiprocessWorker(QThread):
         #          두 번째 응답의 data가 비어 있으면 UI 테이블에 표출되지 않으면서
         #          로그·진행률은 정상처럼 갱신되는 불일치 현상 발생.
         #        → 중복 URL이면 모든 처리를 skip하여 첫 번째 응답만 유효하게 처리.
+        if res_url not in url_list and any(p.fullmatch(res_url) for p in self._page_patterns):
+            url_list.add(res_url)
+            self._paged_urls.append(res_url)
+
         if res_url not in url_list or res_url in processed_urls:
             if res_url in processed_urls:
                 # 중복 응답 — 정상적인 skip
@@ -297,7 +303,7 @@ class MultiprocessWorker(QThread):
         extracted     = resp_info.get("data") or []
         extract_error = resp_info.get("extract_error")
         empty_extract = status_code == 200 and not extracted and not extract_error
-        _, _, non_empty_rows = count_field_fill(extracted)
+        _, _, non_empty_rows = utility.count_field_fill(extracted)
 
         self.store.add_url_map({
             "req_url":       res_url,

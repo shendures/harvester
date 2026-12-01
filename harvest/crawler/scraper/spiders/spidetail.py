@@ -14,7 +14,7 @@ class DetailExtractorSpider(BaseExtractorSpider):
         try:
             url_list = glean.get_grains(self.request_info)
             for url in url_list:
-                yield engine.get_scrapy_request(url, self.request_info["conditions"], callback=self.start_requests_detail)
+                yield self.build_start_request(url, callback=self.start_requests_detail)
 
                 self.logger.info(f'➡️ 요청 예약 완료: URL {url}')
 
@@ -29,24 +29,34 @@ class DetailExtractorSpider(BaseExtractorSpider):
                 return
 
             main_url = self.request_info["conditions"]["mainUrl"]
+            detail_params = []
 
             if self.request_info["conditions"]["mainFormat"] == "html":
                 detail = self.request_info["conditions"]["items"]["detail"]
-                detail_selectors = response.xpath(detail)
-                for detail_selector in detail_selectors:
-                    detail_param = detail_selector.get().strip()
-                    detail_url = main_url.format(detail_kwd=str(detail_param))
-                    yield engine.get_scrapy_request(detail_url, self.request_info["conditions"], callback=self.parse)
+                detail_params = [selector.get().strip() for selector in response.xpath(detail)]
 
             elif self.request_info["conditions"]["mainFormat"] == "json":
 
                 root = self.request_info["conditions"]["items"]["detail_root"]
                 detail_selectors = utility.get_target(json.loads(response.text), root)
+                if detail_selectors is None and self.is_later_page(response):
+                    detail_selectors = []
 
-                for detail_selector in detail_selectors:
-                    detail_param = utility.get_target(detail_selector, self.request_info["conditions"]["items"]["detail"])
+                detail_params = [
+                    utility.get_target(selector, self.request_info["conditions"]["items"]["detail"])
+                    for selector in detail_selectors
+                ]
+
+            use_current, next_request = self.advance_page(
+                response, detail_params, callback=self.start_requests_detail)
+
+            if use_current:
+                for detail_param in detail_params:
                     detail_url = main_url.format(detail_kwd=str(detail_param))
                     yield engine.get_scrapy_request(detail_url, self.request_info["conditions"], callback=self.parse)
+
+            if next_request is not None:
+                yield next_request
 
 
         except IndexError as e:

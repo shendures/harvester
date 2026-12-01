@@ -318,7 +318,7 @@ class MainWindowTriggersSingle:
         pct = int(done / total * 100) if total else 0
         self.dashboard.prog_bar.setValue(pct)
         self.dashboard.prog_pct.setText(f"{pct}%")
-        self.dashboard.prog_lbl.setText(f"진행률 · {done} / {total}")
+        self.dashboard.prog_lbl.setText(f"진행률 · {done} / {total or '?'}")
 
     def reset_progress(self):
         self.dashboard.prog_bar.setValue(0)
@@ -482,7 +482,7 @@ class MainWindowTriggersMulti(MainWindowTriggersSingle):
         pct = int(done / total * 100) if total else 0
         dash.prog_bar.setValue(pct)
         dash.prog_pct.setText(f"{pct}%")
-        dash.prog_lbl.setText(f"진행률 · {done} / {total}")
+        dash.prog_lbl.setText(f"진행률 · {done} / {total or '?'}")
 
     @staticmethod
     def _reset_progress_for(dash):

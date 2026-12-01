@@ -5,6 +5,13 @@ import itertools
 from typing import Optional, Any
 import json
 
+# 페이지 규칙 '${page:start:step}' (음수 포함)과, 지원을 중단한 끝 값 포함 형식
+_PAGE_RULE = re.compile(r'\$\{page:(-?\d+):(-?\d+)\}')
+_LEGACY_PAGE_RULE = re.compile(r'\$\{page:-?\d+:-?\d+:-?\d+\}')
+MAX_PAGES = 1000        # 페이지 연쇄 1개의 안전 상한
+MAX_EMPTY_PAGES = 3     # 연속으로 이만큼 빈 페이지가 나오면 연쇄를 중단
+
+
 def resource_path():
     '''
     실행 프로그램이 바라보고 있는 root 경로
@@ -115,79 +122,90 @@ def to_forward_slash(value):
 
 def generate_combined_urls(url_template):
     """
-    URL 템플릿에서 '${page:start:step:end}' (페이지네이션) 패턴과
-    '${keywords:item1,item2,...}' (목록 확장) 패턴을 모두 처리하여 URL 리스트를 생성합니다.
+    URL 템플릿의 '${keywords:item1,item2,...}' (목록 확장) 패턴을 전개합니다.
+    '${page:start:step}' (페이지네이션) 패턴은 끝 페이지가 없으므로 그대로 남기며,
+    스파이더가 build_page_url()로 한 페이지씩 만듭니다.
 
     Args:
         url_template (str): 패턴이 포함된 URL 문자열.
 
     Returns:
-        list: 생성된 URL 문자열 리스트.
+        list: URL(또는 페이지 템플릿) 문자열 리스트.
+
+    Raises:
+        ValueError: 끝 값이 있는 이전 형식이거나 step이 0인 경우.
     """
-    # 패턴: ${page:시작 수:증가 숫자:끝 수} - 음수 포함
-    page_pattern = r'(\$\{page:(-?\d+):(-?\d+):(-?\d+)\})'
-    page_match = re.search(page_pattern, url_template)
-
-    page_urls = []
-
-    if page_match:
-        # 패턴 문자열 전체: ${page:1:1:10}
-        full_pattern_str = page_match.group(1)
-        start = int(page_match.group(2))
-        step = int(page_match.group(3))
-        end = int(page_match.group(4))
-
-        if step == 0:
-            print("❌ 오류: step 값은 0일 수 없습니다.")
-            return []
-        if (step > 0 and start > end) or (step < 0 and start < end):
-            print(f"⚠️ 경고: 페이지 범위({start} to {end}, step {step})가 유효하지 않습니다.")
-            return []
-
-        stop = end + 1 if step > 0 else end - 1
-
-        for page_num in range(start, stop, step):
-            new_url = url_template.replace(full_pattern_str, str(page_num))
-            page_urls.append(new_url)
-
-    if not page_urls:
-        page_urls = [url_template]
+    if _LEGACY_PAGE_RULE.search(url_template):
+        raise ValueError("'${page:시작:증가:끝}' 형식은 지원하지 않습니다. 끝 값을 지워 '${page:시작:증가}'로 수정해 주세요.")
+    page_match = _PAGE_RULE.search(url_template)
+    if page_match and int(page_match.group(2)) == 0:
+        raise ValueError("'${page:시작:증가}'의 증가 값은 0일 수 없습니다.")
 
     # 패턴: ${keywords:특정 문자1,특정 문자2,...}
     # 그룹 1: ${...} 전체, 그룹 2: 내부 콤마로 구분된 문자열 (서울,인천)
     list_pattern = r'(\$\{keywords:([^{}]+?)\})'
 
+    list_matches = re.findall(list_pattern, url_template)
+
+    if not list_matches:
+        return [url_template]
+
+    substitution_data = []
+
+    for full_match, items_str in list_matches:
+        items_list = [item.strip() for item in items_str.split(',')]
+        substitution_data.append((full_match, items_list))
+
+    # 모든 목록 패턴의 값들 (예: ['서울', '인천'])에 대해 데카르트 곱 생성
+    # (예: [('서울',), ('인천',)])
+    value_combinations = itertools.product(*(item[1] for item in substitution_data))
+
     final_urls = []
 
-    for current_url_template in page_urls:
+    for combo in value_combinations:
+        temp_url = url_template
 
-        list_matches = re.findall(list_pattern, current_url_template)
+        for i in range(len(substitution_data)):
+            # substitution_data[i][0]은 패턴 문자열 (${서울,인천})
+            # combo[i]는 치환할 값 (서울 또는 인천)
+            temp_url = temp_url.replace(substitution_data[i][0], combo[i], 1)
 
-        if not list_matches:
-            final_urls.append(current_url_template)
-            continue
-
-        substitution_data = []
-
-        for full_match, items_str in list_matches:
-            items_list = [item.strip() for item in items_str.split(',')]
-            substitution_data.append((full_match, items_list))
-
-        # 모든 목록 패턴의 값들 (예: ['서울', '인천'])에 대해 데카르트 곱 생성
-        # (예: [('서울',), ('인천',)])
-        value_combinations = itertools.product(*(item[1] for item in substitution_data))
-
-        for combo in value_combinations:
-            temp_url = current_url_template
-
-            for i in range(len(substitution_data)):
-                # substitution_data[i][0]은 패턴 문자열 (${서울,인천})
-                # combo[i]는 치환할 값 (서울 또는 인천)
-                temp_url = temp_url.replace(substitution_data[i][0], combo[i], 1)
-
-            final_urls.append(temp_url)
+        final_urls.append(temp_url)
 
     return final_urls
+
+
+def has_page_rule(url: str) -> bool:
+    """URL에 '${page:start:step}' 페이지 규칙이 있는지 확인합니다."""
+    return _PAGE_RULE.search(url) is not None
+
+
+def build_page_url(url_template: str, index: int) -> str:
+    """페이지 규칙을 index(0부터)번째 페이지 번호(start + index * step)로 치환합니다."""
+    match = _PAGE_RULE.search(url_template)
+    page_number = int(match.group(1)) + index * int(match.group(2))
+    return url_template.replace(match.group(0), str(page_number))
+
+
+def page_url_regex(url_template: str) -> re.Pattern:
+    """페이지 템플릿에서 만들어질 수 있는 모든 URL과 일치하는 정규식을 만듭니다."""
+    rule = _PAGE_RULE.search(url_template).group(0)
+    return re.compile(r"-?\d+".join(re.escape(part) for part in url_template.split(rule)))
+
+
+def count_field_fill(records: list) -> tuple:
+    """추출된 레코드의 (전체 필드, 빈 필드, 값이 하나라도 있는 행) 수를 센다.
+    None·공백·null 표기는 빈 값이며, dict가 아닌 레코드는 건너뛴다."""
+    cells = empty = non_empty = 0
+    for record in records:
+        if not isinstance(record, dict):
+            continue
+        blanks = sum(1 for v in record.values()
+                     if v is None or (isinstance(v, str) and v.strip().lower() in ("", "none", "null", "n/a")))
+        cells += len(record)
+        empty += blanks
+        non_empty += len(record) > blanks
+    return cells, empty, non_empty
 
 
 def get_target(data: Any, target: str) -> Optional[Any]:
