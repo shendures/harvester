@@ -35,7 +35,7 @@
 ### 3.1 수집 실행
 
 1. 시작 버튼 → `harvest/gui/trigger/toolbar.py`가 블루프린트와 화면 설정으로 task를 구성하고 `BlueprintStorage`에 저장한 뒤 시작을 요청한다.
-2. `harvest/gui/trigger/main_window.py`가 `MultiprocessWorker`(QThread)를 기동한다. 워커가 `utility.generate_combined_urls()`로 URL 목록(`${page:...}`, `${keywords:...}` 전개)을 만든다.
+2. `harvest/gui/trigger/main_window.py`가 `MultiprocessWorker`(QThread)를 기동한다. 워커가 `utility.generate_combined_urls()`로 URL 목록(`${keywords:...}` 전개)을 만든다. `${page:...}`가 있으면 전체 URL 수를 미리 알 수 없어 진행률을 미정(`?`)으로 표시하고, 응답 URL을 템플릿과 대조한다.
 3. `multiprocessing.Process(run_spider)`로 별도 프로세스를 띄운다. Twisted 리액터는 재시작할 수 없어 수집마다 새 프로세스를 쓴다. `engine.get_spider()`가 스파이더 5종 중 하나를 고른다.
 4. 스파이더가 요청을 만들고(`glean` → `engine`), 미들웨어가 UA·쿠키 랜덤화, 프록시 레이트리밋, 지연 측정을 처리한다. 응답을 추출해 `DonasItem`으로 적재한다.
 5. `harvest/crawler/scraper/pipelines.py`가 `RESULT_INFO:{json}`을 stdout에 출력한다. 자식의 stdout은 큐를 거쳐 부모에 도착한다.
@@ -135,7 +135,7 @@
     "seq_no": "000001",
     "title": "작업명",
     "url": "https://example.com/list",
-    "callback_url": "https://example.com/list?page=${page:1:1:10}",
+    "callback_url": "https://example.com/list?page=${page:1:1}",
     "conditions": {
       "dataFormat": "html",
       "method": "GET",
@@ -148,7 +148,18 @@
 ]
 ```
 
-`callback_url`은 페이지네이션(`${page:시작:증가:끝}`)과 키워드 확장(`${keywords:...}`)을 지원한다. `spiders`는 수집 방식을, `conditions`는 데이터 형식과 추출 규칙을 정한다. 전체 필드는 `harvest/assets/generator_conditions.html`이 정의한다.
+`callback_url`은 페이지네이션(`${page:시작:증가}`)과 키워드 확장(`${keywords:...}`)을 지원한다.
+
+페이지네이션은 끝 값이 없어 스파이더가 한 페이지씩 순차 요청한다(키워드 조합마다 독립). 다음 중 하나면 멈춘다.
+
+- 빈 페이지(추출 행 0건 또는 모든 값이 빈 값)가 연속 3번
+- 추출 결과가 앞선 어느 페이지와 완전히 같음
+- 요청 실패 또는 추출 오류
+- 안전 상한 1000페이지
+
+첫 요청이 아닌 빈 페이지와 중복 페이지는 결과·통계에 남기지 않는다. 끝 값이 있는 `${page:시작:증가:끝}`은 오류로 처리한다.
+
+`spiders`는 수집 방식을, `conditions`는 데이터 형식과 추출 규칙을 정한다. 전체 필드는 `harvest/assets/generator_conditions.html`이 정의한다.
 
 사이트별 플러그인 계약(`conf.CustomModuleStorage`가 로드):
 

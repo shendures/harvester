@@ -151,7 +151,7 @@ Scrapy가 동적으로 로드하는 구성요소를 모은 패키지입니다. `
 | `items.py` | `DonasItem`, `DonasItemLoader` | 스키마 사전선언 없이 임의 키를 담는 동적 Item |
 | `middlewares.py` | `LatencyTrackingMiddleware`, `RateLimitedProxyMiddleware`, `DelaySchedulerMiddleware`, `RandomUserAgentMiddleware`, `RandomCookieMiddleware` | 지연시간 측정, 프록시 레이트리밋+재스케줄, UA/쿠키 랜덤화 |
 | `pipelines.py` | `LoadItemPipeline` | 유일한 파이프라인 — 결과를 `RESULT_INFO:{json}`로 stdout 출력만 함 |
-| `spiders/base.py` | `BaseExtractorSpider` | 공통 베이스(URL 목록→요청 생성), `name` 없어 단독 실행 불가 |
+| `spiders/base.py` | `BaseExtractorSpider` | 공통 베이스(URL 목록→요청 생성, `${page:...}` 다음 페이지 요청·중단 판정), `name` 없어 단독 실행 불가 |
 | `spiders/spihtml.py` | `HtmlExtractorSpider` | 정적 HTML XPath 추출 |
 | `spiders/spijson.py` | `JsonExtractorSpider` | JSON API 경로 기반 추출 |
 | `spiders/spixml.py` | `XmlExtractorSpider` | XML(`xmltodict`) 추출 |
@@ -231,8 +231,8 @@ PostgreSQL/MySQL/MongoDB 3종을 지원하는 순수 DB 접근 계층입니다(Q
 
 프로젝트 내부 의존성이 전혀 없는 최하위 헬퍼 모음입니다. `resource_path()`/
 `data_dir()`(경로), `asset_path()`(`harvest/assets/`), `config_dir()`(`harvest/config/`), `config_data_dir()`
-(수집 설정을 읽고 쓰는 폴더: exe는 앱 데이터 폴더, 개발은 `config_dir()` 자체), `transform_to_json()`, `generate_combined_urls()`(`${page:...}`/
-`${keywords:...}` 템플릿 전개), `get_target()`(중첩 데이터 탐색)을 제공합니다.
+(수집 설정을 읽고 쓰는 폴더: exe는 앱 데이터 폴더, 개발은 `config_dir()` 자체), `transform_to_json()`, `generate_combined_urls()`(`${keywords:...}`
+전개), `has_page_rule()`/`build_page_url()`/`page_url_regex()`(`${page:시작:증가}` 처리), `count_field_fill()`, `get_target()`(중첩 데이터 탐색)을 제공합니다.
 
 **의존**: 없음(표준 라이브러리만) · **피의존**: 거의 모든 모듈(`conf`, `engine`, `glean`, `worker`, `main`, `style`, 다수 `harvest/gui/layout/*`·`harvest/gui/trigger/*`).
 

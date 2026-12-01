@@ -51,7 +51,7 @@ class HtmlSeleniumSpider(BaseExtractorSpider):
 
             url_list = glean.get_grains(self.request_info)
             for url in url_list:
-                yield engine.get_scrapy_request(url, conditions, callback=self.parse)
+                yield self.build_start_request(url, callback=self.parse)
                 self.logger.info(f'➡️ 요청 예약 완료: URL {url}')
 
         except Exception as e:
@@ -110,7 +110,7 @@ class HtmlSeleniumSpider(BaseExtractorSpider):
 
             loader = engine.set_item_loader(response, self.request_info, result)
 
-            yield loader.load_item()
+            yield from self.emit_page(response, result, loader.load_item())
 
         except IndexError as e:
             self.logger.error('IndexError : %s at %s', e, response.url)

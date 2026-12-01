@@ -19,11 +19,11 @@ class JsonExtractorSpider(BaseExtractorSpider):
 
             root = self.request_info["conditions"]["items"]["root"]
             _items = {key: value for key, value in self.request_info["conditions"]["items"].items() if key != 'root'}
-            result = engine.get_result(self.request_info, utility.get_target(json.loads(response.text), root), _items)
+            result = self.extract_rows(response, utility.get_target(json.loads(response.text), root), _items)
 
             loader = engine.set_item_loader(response, self.request_info, result)
 
-            yield loader.load_item()
+            yield from self.emit_page(response, result, loader.load_item())
 
         except IndexError as e:
             self.logger.error('IndexError : %s at %s', e, response.url)
