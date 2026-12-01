@@ -52,7 +52,7 @@ python main.py --single   # 단일 화면 강제(블루프린트가 1개일 때�
 - 플래그가 블루프린트 개수와 모순되면 안내 메시지를 출력하고 종료 코드 1로 즉시 중단한다.
 - 디스플레이가 없는 환경(WSL 등)에서는 `QT_QPA_PLATFORM=offscreen python main.py`로 기동 여부만 확인한다. 이번에 8초간 예외 없이 이벤트 루프에 머무는 것을 확인했다.
 - 루트의 `main.py`는 `freeze_support()`를 호출하고 `harvest/app.py`의 `main()`을 실행하는 얇은 진입점이다. 개발 중 `harvest` 패키지는 저장소 루트에서 실행할 때만 import된다.
-- 블루프린트 도구는 저장소 루트에서 모듈로 실행한다: `python -m harvest.config.create_request_info`(DB 접속 필요). `python harvest/config/<파일>.py`처럼 파일로 직접 실행하면 `harvest` import가 실패한다.
+- 블루프린트 도구는 저장소 루트에서 모듈로 실행한다: `python -m harvest.config.create_request_info`(DB 접속 필요). `python harvest/config/<파일>.py`처럼 파일로 직접 실행하면 `harvest` import가 실패한다. 래퍼 실행 파일은 `scripts/create-request-info.sh`(WSL/Linux)와 `scripts/create-request-info.ps1`(Windows PowerShell)이며, 어느 폴더에서 실행해도 되고 `request_info.json`을 덮어쓴다.
 - 같은 사용자가 이미 앱을 실행 중이면 `QLocalServer`가 두 번째 실행을 막는다.
 - 개발 실행(`.py`)에서 `request_info.json`과 플러그인은 `harvest/config/`를 그대로 읽고 쓴다(사본을 만들지 않는다). 수집 이력(`stats_history.json.gz`)도 같은 `harvest/config/`에 쓴다. exe는 `%LOCALAPPDATA%\<AppName>\`을 쓰며 최초 실행 때 `request_info.json`과 플러그인 폴더가 그 위치로 복사된다.
 
