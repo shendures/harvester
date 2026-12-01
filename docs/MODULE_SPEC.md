@@ -132,7 +132,7 @@ Twisted 리액터는 같은 프로세스에서 재시작할 수 없어 매 크�
 | `get_spider(request_info)` | 스파이더 모드에 따라 5개 클래스 중 하나 반환 |
 | `validate_blueprint_conditions()` | 필수 `conditions` 키 누락 항목 반환 — 수집은 막지 않고 종합 평가 팝업 하단 이슈(빈 응답)의 원인 표기에만 사용 |
 | `get_scrapy_request()` | `Request`/`FormRequest`/`JsonRequest` 생성 |
-| `set_chrome_webdriver()`, `perform_login/logout()` | Selenium 드라이버·로그인 플로우 |
+| `set_chrome_webdriver()`, `perform_login/logout()` | Selenium 드라이버·로그인 플로우. 창 표시 여부는 task의 `show_browser`(`collect_settings`에 저장, 없으면 표시)를 `worker.set_scrapy_settings()`가 Scrapy 설정 `SELENIUM_HEADLESS`로 옮기고, `spirenderer.py`가 읽어 `headless` 인자(Chrome `--headless`)로 넘김 |
 | `get_result()`/`set_item_loader()` | 데이터 추출 → `DonasItem`으로 적재 |
 
 `harvest/crawler/glean.py`는 `utility.generate_combined_urls()`로 URL 목록을 만드는 1-함수 모듈입니다.

@@ -124,7 +124,8 @@ def _apply_task_settings(task: dict, *, collect: dict, session_page, monitor_pag
     추출 설정/로그인 정보 오버라이드)을 채워 넣는다.
     `GlobalToolbarTriggers._actual_start()`가 self.task를 채울 때 사용하는
     로직 — 모듈 함수로 분리해 두어 향후 다른 호출부에서도 재사용 가능하다.
-    collect: delay/threads/timeout/retry/auto_save/auto_save_source 키를 가진 dict —
+    collect: delay/threads/timeout/retry/auto_save/auto_save_source 키를 가진 dict
+    (show_browser는 렌더링 대상에만 있고, 없으면 창 표시) —
     단일은 대시보드 위젯에서, 다중은 BlueprintPageBundle.collect_settings에서 값을
     읽어 호출부가 직접 구성한다("수집 & 저장 설정" 카드가 다중 대시보드에는 없으므로).
     """
@@ -146,6 +147,7 @@ def _apply_task_settings(task: dict, *, collect: dict, session_page, monitor_pag
     task["threads"]    = collect["threads"]
     task["timeout"]    = collect["timeout"]
     task["retry"]      = collect["retry"]
+    task["show_browser"] = collect.get("show_browser", True)
     task["user_agent"] = session_page.ua_check.isChecked()
     task["cookie"]     = session_page.cookie_check.isChecked()
     task["proxy"] = {
@@ -421,7 +423,8 @@ def _log(widget, level: str, message: str) -> None:
         lm.append_log(level, message)
 
 
-def _build_collect_settings_fields(defaults: dict, *, single_row: bool = False) -> tuple:
+def _build_collect_settings_fields(defaults: dict, *, single_row: bool = False,
+                                    with_show_browser: bool = False) -> tuple:
     """"수집 설정" 위젯(Delay/Threads/Timeout/Retry/Auto Save)을 만들어 (카드 위젯,
     위젯 딕셔너리)를 반환한다. defaults: delay/threads/timeout/retry/auto_save/
     auto_save_source 키를 가진 dict — 값만 채울 뿐 자체 기본값 로직은 갖지 않는다
@@ -434,7 +437,9 @@ def _build_collect_settings_fields(defaults: dict, *, single_row: bool = False) 
     single_row: Delay/Threads/Timeout/Retry를 한 줄에 배치할지(True) 기존처럼
     두 줄(Delay+Threads / Timeout+Retry)로 배치할지(False, 기본값). 단일 대시보드
     카드는 폭이 320px로 고정돼 있어 한 줄에 4개 필드가 들어가지 않으므로 기본값을
-    유지하고, 폭이 넉넉한 다중 "⚙ 수집 설정" 다이얼로그만 True로 호출한다."""
+    유지하고, 폭이 넉넉한 다중 "⚙ 수집 설정" 다이얼로그만 True로 호출한다.
+    with_show_browser: Chrome 드라이버를 쓰는 대상에만 "브라우저 창 표시" 체크박스
+    (widgets["show_browser_chk"])를 추가한다."""
     card = QWidget()
     c1 = QVBoxLayout(card)
     c1.setContentsMargins(0, 0, 0, 0)
@@ -523,6 +528,11 @@ def _build_collect_settings_fields(defaults: dict, *, single_row: bool = False) 
         "auto_save_chk": auto_save_chk,
         "auto_src_ref_btn": auto_src_ref_btn,
     }
+    if with_show_browser:
+        show_browser_chk = QCheckBox("브라우저 창 표시")
+        show_browser_chk.setChecked(defaults.get("show_browser", True))
+        c1.addWidget(show_browser_chk, alignment=Qt.AlignmentFlag.AlignLeft)
+        widgets["show_browser_chk"] = show_browser_chk
     return card, widgets
 
 

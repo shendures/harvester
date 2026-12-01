@@ -207,8 +207,10 @@ class DashboardPageSingle(QWidget, DashboardPageTriggers, ActiveBlueprintMixin):
         같은 설정을 "⚙" 다이얼로그 쪽으로 옮겼으므로 대시보드에는 필요 없음)."""
         c1w, c1 = parts.card_widget("수집 & 저장 설정")
 
+        is_render = self._get_active_spider_mode() == "html_render"
         content, widgets = _build_collect_settings_fields(
-            self._active_blueprint_info().get("collect_settings") or DEFAULT_COLLECT_SETTINGS
+            self._active_blueprint_info().get("collect_settings") or DEFAULT_COLLECT_SETTINGS,
+            with_show_browser=is_render,
         )
         # _build_collect_settings_fields()는 다중 레이아웃의 "⚙ 수집 설정" 다이얼로그와도
         # 공유되므로 여백은 거기서 건드리지 않고, 단일 대시보드 카드에서만 덮어쓴다.
@@ -221,11 +223,12 @@ class DashboardPageSingle(QWidget, DashboardPageTriggers, ActiveBlueprintMixin):
         self.retry_spin       = widgets["retry_spin"]
         self.auto_save_chk    = widgets["auto_save_chk"]
         self.auto_src_ref_btn = widgets["auto_src_ref_btn"]
+        self.show_browser_chk = widgets.get("show_browser_chk")  # 렌더링 대상이 아니면 None
 
         # 렌더링(Selenium) 수집은 대시보드/스케줄 UI에서만 Threads/Delay 안전
         # 상한/하한을 강제한다(spirenderer.py는 더 이상 런타임 보정을 하지 않음).
         # 상한/하한을 넘으려는 시도는 상시 문구 대신 QToolTip 말풍선으로만 안내한다.
-        if self._get_active_spider_mode() == "html_render":
+        if is_render:
             apply_render_safety_limits(
                 self.thread_spin, self.delay_spin,
                 customized_settings.get_render_safety_limits(),

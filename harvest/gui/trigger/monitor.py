@@ -755,8 +755,11 @@ class MonitorPageTriggers:
             vl.addWidget(collect_title)
             vl.addSpacing(10)
 
-            collect_content, collect_widgets = _build_collect_settings_fields(collect, single_row=True)
-            if get_spider_mode(self._active_blueprint_info()) == "html_render":
+            is_render = get_spider_mode(self._active_blueprint_info()) == "html_render"
+            collect_content, collect_widgets = _build_collect_settings_fields(
+                collect, single_row=True, with_show_browser=is_render,
+            )
+            if is_render:
                 apply_render_safety_limits(
                     collect_widgets["thread_spin"], collect_widgets["delay_spin"],
                     customized_settings.get_render_safety_limits(),
@@ -908,6 +911,8 @@ class MonitorPageTriggers:
                     collect["auto_save_source"] = (
                         "refined" if collect_widgets["auto_src_ref_btn"].isChecked() else "raw"
                     )
+                    if "show_browser_chk" in collect_widgets:
+                        collect["show_browser"] = collect_widgets["show_browser_chk"].isChecked()
 
                 # 재시작 후에도 방금 적용한 값이 그대로 표출되도록 블루프린트에
                 # 영속화한다(단일/다중 레이아웃이 이 다이얼로그를 공유하므로 두 곳
