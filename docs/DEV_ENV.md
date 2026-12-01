@@ -38,7 +38,8 @@
 
 WSL 개발 환경 주의:
 - WSL2에서 Windows에 설치된 DB로 접속하는 방법(게이트웨이 IP, 방화벽, 바인드 주소)은 개인 학습 노트 `docs/study/study_wsl_db_connect.md`에 정리돼 있다(git 미추적).
-- 블루프린트 DB(`harvest`)는 WSL 로컬 PostgreSQL(`127.0.0.1:5433`)에 있다. `database.ini`의 host·port가 이 값이면 그 WSL에서만 유효하다. 배포 빌드를 하는 Windows 머신에서는 그 머신에서 DB에 닿는 host·port를 따로 쓴다.
+- 블루프린트 DB(`harvest`)는 WSL 로컬 PostgreSQL(`127.0.0.1:5433`)에 있다. `database.ini`는 git 미추적이라 클론마다 따로 있다. 같은 PC의 Windows 클론에서 이 DB를 읽으려면(`create-request-info.ps1`, `build-exe.ps1`) `[PostgreSQL]`을 `127.0.0.1:5433`·`harvest`로 두고 WSL과 PostgreSQL을 켜 둔다. 다른 값이면 오류 없이 다른 DB의 블루프린트로 `request_info.json`이 만들어질 수 있다. 다른 머신에서는 그 머신에서 DB에 닿는 host·port를 따로 쓴다.
+- WSL의 MongoDB는 Docker 컨테이너 `mongo7`이며 `127.0.0.1:27018`이다(`database.ini`의 `[mongodb]`도 이 포트). GUI의 출력 대상 DB로 이 MongoDB를 쓰려면 기본값 27017 대신 27018을 입력한다.
 - WSL 네이티브 경로의 `.venv`는 이미 WSL용이다. 같은 클론에서 Windows 빌드용 가상환경을 만들지 않는다. Windows 빌드는 `/mnt/c`·`/mnt/d` 같은 Windows 경로의 별도 클론이나 다른 이름(`.venv-win`)의 가상환경에서 한다.
 
 ## 실행
