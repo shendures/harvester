@@ -106,7 +106,7 @@ QWidget 트리 구성만 담당(동작 로직 없음), 같은 이름의 `harvest
 ### 2.4 테마·공용 위젯 — `harvest/gui/style.py`
 
 앱의 다크 테마 QSS와 재사용 위젯을 정의하는 유일한 소스입니다(비즈니스 로직
-없음). `THEME`(팔레트), `EqualSpacingTable`(엑셀형 표, 클릭 셀 포커스 테두리 없이 행 단위 강조, ↑/↓ 행 이동 시 `rowKeyNavigated` emit, Ctrl+C·우클릭 "행 복사"로 선택 행을 탭 구분 텍스트로 클립보드에 복사), `Parts`(위젯 빌더),
+없음). `THEME`(팔레트), `EqualSpacingTable`(엑셀형 표, 클릭 셀 포커스 테두리 없이 행 단위 강조, ↑/↓ 행 이동 시 `rowKeyNavigated` emit, Ctrl+C(현재 셀)·우클릭 "Copy"(클릭한 셀)로 셀 값만 클립보드에 복사), `Parts`(위젯 빌더),
 `build_refine_rule_rows`(정제 규칙 UI, monitor·scheduler 공유), `HelpIcon`(카드명 옆 도움말 아이콘) 등을 제공합니다.
 
 **의존**: `harvest/core/utility.py`만(아이콘 경로) · **피의존**: `harvest/gui/layout/*` 대부분, `harvest/gui/trigger/*` 다수, `harvest/app.py`.
@@ -116,7 +116,7 @@ QWidget 트리 구성만 담당(동작 로직 없음), 같은 이름의 `harvest
 GUI(Qt) 스레드와 Scrapy 크롤링(별도 OS 프로세스)을 잇는 다리입니다. Scrapy의
 Twisted 리액터는 같은 프로세스에서 재시작할 수 없어 매 크롤링마다 새 프로세스를
 띄웁니다. `MultiprocessWorker(QThread)`가 `multiprocessing.Process(run_spider)`를
-기동하고 큐를 폴링하며 `progress`/`new_row`/`finished` 시그널을 emit합니다.
+기동하고 큐를 폴링하며 `new_row`/`finished` 시그널을 emit합니다.
 `set_scrapy_settings()`가 `scraper.settings` 위에 `harvest/core/customized_settings.py`의
 잡별 오버라이드(프록시, 미들웨어)를 적용합니다. 종료 요약(`summary`)은 사용자 중지(`interrupted`)와 스파이더 실행 실패(`aborted`, 사유 `abort_reason`)를 서로 배타적인 별도 필드로 담고, `_handle_line()`은 HTTP 200이지만 추출 예외(`extract_error`)가 난 응답을 성공이 아니라 `warn`으로 분류합니다(`_errors`에는 넣지 않음).
 
@@ -284,7 +284,7 @@ PostgreSQL/MySQL/MongoDB 3종을 지원하는 순수 DB 접근 계층입니다(Q
 2. `harvest/gui/trigger/main_window.py`가 `worker.MultiprocessWorker` 기동 → 별도 프로세스에서 `run_spider()` 실행
 3. `engine.get_spider()`로 스파이더 결정 → `glean.get_grains()`(URL 전개) → `engine.get_scrapy_request()` → 스파이더 `parse()`(`engine.get_result()`)
 4. `harvest/crawler/scraper/pipelines.py`가 `RESULT_INFO:{json}`을 stdout 출력 → `QueueWriter`가 `Queue`로 부모 프로세스에 전달
-5. `worker._handle_line()`이 파싱해 `conf.DataStore` 갱신 + `new_row`/`progress` 시그널 emit → `harvest/gui/trigger/dashboard.py`가 `layout` 테이블을 실시간 갱신
+5. `worker._handle_line()`이 파싱해 `conf.DataStore` 갱신 + `new_row` 시그널 emit → `harvest/gui/trigger/dashboard.py`가 `layout` 테이블을 실시간 갱신
 
 **② 정제·저장 흐름**
 1. 수집 완료(`worker.finished`) → `harvest/gui/trigger/main_window.py._on_finished()`

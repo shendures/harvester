@@ -45,7 +45,6 @@ class MultiprocessWorker(QThread):
     DataStore를 직접 참조하지 않습니다.
     """
 
-    progress     = pyqtSignal(int, int)
     new_row      = pyqtSignal(dict)
     log_message  = pyqtSignal(str, str)   # (level: str, message: str)
     finished     = pyqtSignal(dict, dict) # (task, summary)
@@ -195,8 +194,6 @@ class MultiprocessWorker(QThread):
             url_count = total
             if self._page_patterns:
                 url_count = len(url_list)
-                if self._running and self._done:
-                    self.progress.emit(self._done, self._done)
             self._emit_finished(callback_url, url_count, method, requested_urls)
 
     def _settings_log_line(self) -> str:
@@ -267,11 +264,11 @@ class MultiprocessWorker(QThread):
         reason      = resp_info.get("reason", "")
 
         # [수정] 기존: 중복 판정이 url_map 집계·_done 카운트만 보호하고,
-        #        log_message·store.add_row·new_row.emit·_resp_times·progress·stats_update는
+        #        log_message·store.add_row·new_row.emit·_resp_times·stats_update는
         #        조건 블록 바깥에 있어 중복 응답 시에도 무조건 실행됨.
         #        → Scrapy 비동기 중복 요청으로 동일 URL의 RESULT_INFO가 2회 수신될 때
         #          두 번째 응답의 data가 비어 있으면 UI 테이블에 표출되지 않으면서
-        #          로그·진행률은 정상처럼 갱신되는 불일치 현상 발생.
+        #          로그는 정상처럼 갱신되는 불일치 현상 발생.
         #        → 중복 URL이면 모든 처리를 skip하여 첫 번째 응답만 유효하게 처리.
         if res_url not in url_list and any(p.fullmatch(res_url) for p in self._page_patterns):
             url_list.add(res_url)
@@ -351,8 +348,6 @@ class MultiprocessWorker(QThread):
 
         if isinstance(resp_time, (int, float)):
             self._resp_times.append(float(resp_time))
-
-        self.progress.emit(self._done, total)
 
         # [수정] delay / threads — threads 검증은 run() 진입 시 완료됨
         sleep_sec = max(0.05, delay / threads)

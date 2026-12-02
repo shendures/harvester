@@ -35,11 +35,11 @@
 ### 3.1 수집 실행
 
 1. 시작 버튼 → `harvest/gui/trigger/toolbar.py`가 블루프린트와 화면 설정으로 task를 구성하고 `BlueprintStorage`에 저장한 뒤 시작을 요청한다.
-2. `harvest/gui/trigger/main_window.py`가 `MultiprocessWorker`(QThread)를 기동한다. 워커가 `utility.generate_combined_urls()`로 URL 목록(`${keywords:...}` 전개)을 만든다. `${page:...}`가 있으면 전체 URL 수를 미리 알 수 없어 진행률을 미정(`?`)으로 표시하고, 응답 URL을 템플릿과 대조한다.
+2. `harvest/gui/trigger/main_window.py`가 `MultiprocessWorker`(QThread)를 기동한다. 워커가 `utility.generate_combined_urls()`로 URL 목록(`${keywords:...}` 전개)을 만든다. `${page:...}`가 있으면 전체 URL 수를 미리 알 수 없어 응답 URL을 템플릿과 대조한다.
 3. `multiprocessing.Process(run_spider)`로 별도 프로세스를 띄운다. Twisted 리액터는 재시작할 수 없어 수집마다 새 프로세스를 쓴다. `engine.get_spider()`가 스파이더 5종 중 하나를 고른다.
 4. 스파이더가 요청을 만들고(`glean` → `engine`), 미들웨어가 UA·쿠키 랜덤화, 프록시 레이트리밋, 지연 측정을 처리한다. 응답을 추출해 `DonasItem`으로 적재한다.
 5. `harvest/crawler/scraper/pipelines.py`가 `RESULT_INFO:{json}`을 stdout에 출력한다. 자식의 stdout은 큐를 거쳐 부모에 도착한다.
-6. `MultiprocessWorker`가 줄을 파싱해 `DataStore`를 갱신하고 `new_row`·`progress`·`stats_update` 시그널을 보낸다. 화면이 갱신된다.
+6. `MultiprocessWorker`가 줄을 파싱해 `DataStore`를 갱신하고 `new_row`·`stats_update` 시그널을 보낸다. 화면이 갱신된다.
 
 실패 처리: 스파이더 실행 자체가 실패하면(`EXECUTOR_STATUS: FAILED`) 워커는 `aborted`로 기록한다. 사용자 중단(`interrupted`)과 구분하며, 스케줄 재무장과 대기 큐 소비는 정상 진행한다. 실행 경로별 통보 방식은 [3.5절](#35-수집-실행-4경로와-에러실패-처리)에 정리한다.
 
