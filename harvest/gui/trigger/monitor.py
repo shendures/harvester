@@ -30,7 +30,7 @@ from .common import (
     _build_output_file_page, _build_output_db_page,
     _build_collect_settings_fields, _build_modal_dialog, _build_dialog_button_row, _wire_output_mode_toggle,
     _warn_custom_rule_missing as _common_warn_custom_rule_missing,
-    _handle_custom_rule_toggle,
+    _handle_custom_rule_toggle, _set_custom_rule_row_visible,
 )
 
 logger = logging.getLogger(__name__)
@@ -207,6 +207,8 @@ class MonitorPageTriggers:
             return
 
         seq_no = self._active_blueprint_info().get("seq_no")
+        # 정제 스크립트 파일이 있을 때만 "커스텀 정제 규칙 적용" 행을 보여 준다
+        _set_custom_rule_row_visible(self._rule_checkboxes, bool(seq_no) and custom_rule_exists(seq_no))
         if not seq_no:
             return
 

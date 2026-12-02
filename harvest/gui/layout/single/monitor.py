@@ -1,6 +1,7 @@
 # layout/single/monitor.py
 
 from harvest.core import customized_settings
+from harvest.core.preprocess import custom_rule_exists
 
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLineEdit,
@@ -10,7 +11,7 @@ from PyQt6.QtCore import Qt, QSize
 from PyQt6.QtGui import QColor
 
 from harvest.gui.trigger import MonitorPageTriggers
-from harvest.gui.trigger.common import _sync_custom_rule_checkbox, ROW_ORIGIN_ROLE
+from harvest.gui.trigger.common import _sync_custom_rule_checkbox, _set_custom_rule_row_visible, ROW_ORIGIN_ROLE
 from harvest.gui.style import EqualSpacingTable, build_refine_rule_rows, _load_svg_icon, Divider
 from ..common import (
     parts, build_scroll_body, build_stat_summary_card,
@@ -203,6 +204,13 @@ class MonitorPageSingle(QWidget, MonitorPageTriggers, ActiveBlueprintMixin):
         self.fill_null_input = result["fill_null_input"]
         self.fill_null_input.setText(self._fill_null_value)
         self.drop_columns_summary_lbl = result["drop_columns_summary_lbl"]
+
+        # 정제 스크립트가 있는 블루프린트에서만 "커스텀 정제 규칙 적용" 행을 보여 준다
+        seq_no = self._active_blueprint_info().get("seq_no")
+        _set_custom_rule_row_visible(
+            self._rule_checkboxes,
+            bool(seq_no) and custom_rule_exists(seq_no),
+        )
 
         # 커스텀 정제 규칙 체크 시 규칙 ①③④(remove_null_row/trim_whitespace/
         # remove_duplicate)를 자동으로 켬 (fill_null 제외, 2026-07-17. 해제 시에는 영향 없음)
