@@ -1,7 +1,7 @@
 # layout/single/sidebar.py
 
 from PyQt6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout
-from PyQt6.QtCore import pyqtSignal, QTimer
+from PyQt6.QtCore import Qt, pyqtSignal, QTimer
 
 from harvest.gui.style import NavItem, Divider
 from harvest.gui.trigger.common import NAV_MONITOR, NAV_REFINE, NAV_SCHEDULE, NAV_STATS, NAV_SESSION, NAV_AUTH
@@ -94,14 +94,14 @@ class SidebarSingle(QWidget):
         footer_lay.addWidget(Divider())
 
         status_row = QHBoxLayout()
-        status_row.setContentsMargins(16, 8, 16, 0)
+        status_row.setContentsMargins(16, 0, 16, 0)
         self._status_dot = parts.make_label("●", TEXT_MUTED, self._DOT_SIZE)
         self._status_lbl = parts.make_label("대기", TEXT_MUTED, self._STATUS_TEXT_SIZE)
-        status_row.addWidget(self._status_dot)
-        status_row.addWidget(self._status_lbl)
+        status_row.addWidget(self._status_dot, 0, Qt.AlignmentFlag.AlignVCenter)
+        status_row.addWidget(self._status_lbl, 0, Qt.AlignmentFlag.AlignVCenter)
         status_row.addStretch()
-        footer_lay.addLayout(status_row)
-        footer_lay.addStretch()
+        # Divider 아래 남는 높이 전체를 차지시켜 상태 텍스트를 세로 가운데에 둔다
+        footer_lay.addLayout(status_row, 1)
 
         lay.addWidget(status_footer)
 
