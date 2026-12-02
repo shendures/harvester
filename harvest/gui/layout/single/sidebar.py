@@ -49,7 +49,7 @@ class SidebarSingle(QWidget):
 
     def _build(self):
 
-        self.setFixedWidth(190)
+        self.setFixedWidth(210)
         self.setStyleSheet(f"background:{BG_SECONDARY}; border-right:1px solid {BORDER};")
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 16, 0, 0)

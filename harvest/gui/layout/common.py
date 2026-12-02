@@ -143,7 +143,7 @@ def result_columns_from_blueprint(blueprint_info: dict) -> list:
 
 # 사이드바 하단 구분선(sidebar.py의 status_footer)과 반드시 같은 값을 써야 한다 —
 # 두 값이 갈라지면 사이드바 선과 이 상태바 선이 어긋난다.
-STATUS_BAR_HEIGHT = 41
+STATUS_BAR_HEIGHT = 48
 
 
 def build_status_bar(open_log_viewer_callback):
