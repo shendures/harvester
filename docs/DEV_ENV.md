@@ -107,6 +107,7 @@ python3 -m py_compile main.py harvest/core/conf.py harvest/crawler/worker.py har
 
 주의:
 - 규칙 안의 예외나 길이가 다른 반환값은 원본으로 폴백하고 로그에만 남는다. 배포 전에 3번을 거치지 않으면 조용히 지나간다.
+- 규칙은 null 치환보다 먼저 실행되므로 셀 값이 `None`일 수 있다. `row.get(k, "")`는 키가 있고 값이 `None`이면 `None`을 돌려주니 `isinstance(v, str)`로 확인한다. 실패하면 GUI 로그에 `예외타입: 메시지`가 표시된다.
 - 파일은 `exec`로 로드되므로 개발자가 검수한 코드만 둔다.
 - 플러그인에서 프로젝트 모듈이 필요하면 전체 경로로 import한다(예: `from harvest.crawler import engine`). 최상위 `import engine`은 폴더 재구성 이후 실패한다.
 - 개발 폴더에 여러 고객의 파일이 섞여 있어도 빌드는 활성 seq_no 것만 담는다.

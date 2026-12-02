@@ -51,10 +51,13 @@ load_custom_rule() 함수
 """
 
 from __future__ import annotations
+import logging
 from dataclasses import dataclass, field
 from typing import Callable
 
 from harvest.core import conf
+
+logger = logging.getLogger(__name__)
 
 
 # ── 정제 통계 컨테이너 ────────────────────────────────────────────────
@@ -240,7 +243,8 @@ class DataRefiner:
                     f"(입력 {len(data)}행, 반환 {got})"
                 )
         except Exception as e:
-            stats.custom_rule_error = str(e)
+            logger.exception("[preprocess] 커스텀 정제 규칙 실행 실패")
+            stats.custom_rule_error = f"{type(e).__name__}: {e}"
             return data, stats
 
         stats.custom_rule_applied = True

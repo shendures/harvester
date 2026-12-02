@@ -340,7 +340,8 @@ class MonitorPageTriggers:
             if lm:
                 lm.append_log(
                     "err",
-                    "이 수집 대상의 전용 정제 규칙 실행 오류 — 해당 규칙 제외 후 나머지 정제만 적용"
+                    f"이 수집 대상의 전용 정제 규칙 실행 오류({stats.custom_rule_error}) — "
+                    "해당 규칙 제외 후 나머지 정제만 적용"
                 )
 
         if not skip_ui_update:
