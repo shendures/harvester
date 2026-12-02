@@ -290,10 +290,17 @@ def _show_db_conn_fail_dialog(parent, reason: str) -> None:
     )
 
 
+def _set_custom_rule_row_visible(checkboxes, visible: bool) -> None:
+    """"커스텀 정제 규칙 적용" 행(체크박스의 부모 위젯)을 보이거나 숨긴다."""
+    cb = checkboxes.get("custom_rule")
+    if cb is not None and cb.parentWidget() is not None:
+        cb.parentWidget().setVisible(visible)
+
+
 def _sync_custom_rule_checkbox(seq_no, checkboxes) -> bool:
-    """"커스텀 정제 규칙 적용" 체크박스를 refine/{seq_no}.py 존재 여부로
-    맞춘다 — 파일이 없으면 checkboxes["custom_rule"]을 무조건 끄고, 있으면
-    현재 체크 상태를 그대로 둔다(사용자가 남긴 선택 존중). 정제 페이지
+    """"커스텀 정제 규칙 적용" 항목을 refine/{seq_no}.py 존재 여부로
+    맞춘다 — 파일이 없으면 행을 숨기고 checkboxes["custom_rule"]을 무조건 끄며,
+    있으면 행을 보이고 현재 체크 상태를 그대로 둔다(사용자가 남긴 선택 존중). 정제 페이지
     (탭 재진입마다, 수집 완료 시)와 스케줄 등록 다이얼로그("대상 블루프린트"
     변경 시)가 동일한 규칙을 공유한다.
 
@@ -301,6 +308,7 @@ def _sync_custom_rule_checkbox(seq_no, checkboxes) -> bool:
         bool: 파일이 없어서(=missing) 체크를 껐으면 True, 아니면 False.
     """
     missing = bool(seq_no) and not custom_rule_exists(seq_no)
+    _set_custom_rule_row_visible(checkboxes, bool(seq_no) and not missing)
     if missing:
         cb = checkboxes.get("custom_rule")
         if cb is not None:
