@@ -2,6 +2,7 @@
 
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QCheckBox, QScrollArea, QTableWidgetItem, QTableWidget, QMenu,
+    QFormLayout,
 )
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtGui import QColor
@@ -10,7 +11,8 @@ from harvest.core.conf import BlueprintStorage, DEFAULT_COLLECT_SETTINGS
 from harvest.gui.style import EqualSpacingTable
 from harvest.gui.trigger.common import _show_message_dialog, _stop_btn_qss
 from ..common import (
-    parts, theme, BG_HOVER, ACCENT, ACCENT_LIGHT, GREEN, RED,
+    parts, theme, build_popup_dialog, BG_HOVER, ACCENT, ACCENT_LIGHT, GREEN, RED,
+    TEXT_PRIMARY, TEXT_MUTED,
     _blueprint_auth_method, _blueprint_requires_auth, row_of_seq,
 )
 from ..auth import AuthManagerPage
@@ -46,7 +48,9 @@ class BlueprintListPage(QWidget):
       settings_requested(seq_no)를 emit — 그 블루프린트의 "수집 설정"
       (Delay/Threads/Timeout/Retry/Auto Save + 추출 설정 + 인증 관리)
       다이얼로그를 연다(화면 전환 없이 현재 페이지 위에 모달로만 뜬다).
-    - 셀 우클릭: 컨텍스트 메뉴에서 "'<컬럼명>' 복사" 선택 시 그 셀의 텍스트만
+    - 행 더블클릭: 그 블루프린트의 Title/URL/Method/Format/Auth/Render/Status를 보여 주는 상세
+      다이얼로그를 띄운다(_show_detail_dialog).
+    - 셀 우클릭: 컨텍스트 메뉴의 "Copy" 선택 시 그 셀의 텍스트만
       클립보드에 복사한다(행 전체가 아니라 클릭한 셀 하나). "Run/Manage"/"Select"
       컬럼은 텍스트 아이템이 없어 메뉴 자체가 뜨지 않는다.
     - "수집 실행" 버튼: 체크된 블루프린트만 순차 실행("비전체"). 체크 0개면 비활성화.
@@ -71,9 +75,11 @@ class BlueprintListPage(QWidget):
     settings_requested = pyqtSignal(str)   # "Run/Manage" 컬럼의 "⚙" 버튼 클릭 시 emit(seq_no)
     stop_requested = pyqtSignal()          # 실행 중이던 [수집]/[전체 수집] 재클릭 시 emit
 
-    _COLUMNS = ["NO", "Title", "URL", "Method", "Format", "Auth", "Render", "Status", "Run/Manage", "Select"]
+    _COLUMNS = ["NO", "Title", "URL", "Status", "Run/Manage", "Select"]
     _SEQ_NO_COL = 0   # seq_no를 Qt.ItemDataRole.UserRole로 보관하는 컬럼 (정렬돼도 유효)
-    _CHECK_COL = 9
+    _CHECK_COL = 5
+    _DETAIL_DIALOG_WIDTH = 480
+    _COLUMN_WEIGHTS = (4, 13, 45, 11, 14, 13)   # _COLUMNS 순서대로 초기 폭 비율
 
     # 실행 중 버튼 스타일 — trigger/toolbar.py::_style_run_btn의 "중지" 배색과
     # 공용 헬퍼(trigger.common._stop_btn_qss)를 공유, font-size만 이 컬럼 크기에 맞춤.
@@ -113,6 +119,7 @@ class BlueprintListPage(QWidget):
         self._run_btn_by_seq_no = {}       # seq_no -> 그 행의 ▶/■ 버튼(refresh()마다 재구성)
         self._collect_btn = None           # "수집 실행"/"전체 수집"은 상단 툴바 소유 — attach_run_buttons로 주입
         self._batch_btn = None
+        self._blueprints_by_seq = {}       # seq_no -> 블루프린트 dict(refresh()마다 재구성) — 상세 다이얼로그용
         self._build()
         self.refresh()
 
@@ -151,11 +158,13 @@ class BlueprintListPage(QWidget):
         self.table.setSelectionMode(QTableWidget.SelectionMode.NoSelection)
         self.table.setColumnCount(len(self._COLUMNS))
         self.table.setHorizontalHeaderLabels(self._COLUMNS)
+        self.table.set_initial_column_weights(self._COLUMN_WEIGHTS)
         # Select 헤더는 글자 대신 전체 선택/해제 체크박스로 그린다.
         self.table.setHorizontalHeaderItem(self._CHECK_COL, QTableWidgetItem(""))
         self.table.enable_header_checkbox(self._CHECK_COL)
         self.table.headerCheckToggled.connect(self._on_header_check_toggled)
         self.table.itemClicked.connect(self._on_item_clicked)
+        self.table.itemDoubleClicked.connect(self._on_item_double_clicked)
         self.table.rowKeyNavigated.connect(self._on_item_clicked)
         self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.table.customContextMenuRequested.connect(self._show_cell_context_menu)
@@ -164,15 +173,7 @@ class BlueprintListPage(QWidget):
 
     def attach_step_panel(self, widget: QWidget) -> None:
         """활성 블루프린트의 "작업 진행 상태"(main_window의 step_slot)를 목록 위쪽에
-        결합한다 — attach_progress_panel이 반드시 이 호출 뒤에 다시 맨 위(0)에 끼워
-        넣어야 최종 카드 순서가 "대기중 상태바 → 작업 진행 상태 → 수집 목록 →
-        (나머지)"가 된다."""
-        self._root.insertWidget(0, widget)
-
-    def attach_progress_panel(self, widget: QWidget) -> None:
-        """활성 블루프린트의 "대기중 상태바"(main_window의 progress_slot)를 맨 위(0)에
-        결합한다 — attach_step_panel보다 나중에 호출해야 "작업 진행 상태" 카드보다
-        위에 놓인다."""
+        결합한다 — 최종 카드 순서는 "작업 진행 상태 → 수집 목록 → (나머지)"."""
         self._root.insertWidget(0, widget)
 
     def attach_detail_panel(self, widget: QWidget) -> None:
@@ -207,11 +208,9 @@ class BlueprintListPage(QWidget):
         # setRowCount(0)이 기존 셀 위젯을 모두 파괴하므로, 그 안의 ▶/■ 버튼을
         # 가리키던 참조도 함께 무효화된다 — 새로 만들며 채운다.
         self._run_btn_by_seq_no = {}
+        self._blueprints_by_seq = {bp.get("seq_no"): bp for bp in blueprints}
 
         for i, bp in enumerate(blueprints):
-            conditions = bp.get("conditions") or {}
-            auth_method = _blueprint_auth_method(bp) or "-"
-            rendering = "Y" if conditions.get("rendering") else "N"
             seq_no = bp.get("seq_no")
 
             row = self.table.rowCount()
@@ -221,16 +220,13 @@ class BlueprintListPage(QWidget):
                 str(i + 1),
                 bp.get("title") or "",
                 bp.get("url") or "",
-                conditions.get("method") or "",
-                conditions.get("dataFormat") or "",
-                auth_method,
-                rendering,
                 BLUEPRINT_STATUS_LABELS["idle"],
             ]
             for col, val in enumerate(values):
                 item = QTableWidgetItem(val)
                 item.setForeground(Qt.GlobalColor.white if col == 1 else Qt.GlobalColor.lightGray)
                 item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+                item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
                 if col == self._SEQ_NO_COL:
                     # 정렬 후에도 item.row()로 항상 올바른 seq_no를 찾을 수 있도록
                     # 실제 식별자를 UserRole에 보관 (표시 텍스트인 NO와는 별개).
@@ -567,6 +563,44 @@ class BlueprintListPage(QWidget):
         if seq_no:
             self.row_selected.emit(seq_no)
 
+    def _on_item_double_clicked(self, item: QTableWidgetItem) -> None:
+        id_item = self.table.item(item.row(), self._SEQ_NO_COL)
+        seq_no = id_item.data(Qt.ItemDataRole.UserRole) if id_item else None
+        if seq_no in self._blueprints_by_seq:
+            self._show_detail_dialog(seq_no)
+
+    def _show_detail_dialog(self, seq_no) -> None:
+        """블루프린트의 Title/URL/Method/Format/Auth/Render/Status를 읽기 전용 다이얼로그로 보여 준다."""
+        bp = self._blueprints_by_seq[seq_no]
+        conditions = bp.get("conditions") or {}
+        row = self._row_of_seq(seq_no)
+        status_item = self.table.item(row, self._COLUMNS.index("Status")) if row != -1 else None
+        details = [
+            ("Title", bp.get("title") or "-"),
+            ("URL", bp.get("url") or "-"),
+            ("Method", conditions.get("method") or "-"),
+            ("Format", conditions.get("dataFormat") or "-"),
+            ("Auth", _blueprint_auth_method(bp) or "-"),
+            ("Render", "Y" if conditions.get("rendering") else "N"),
+            ("Status", status_item.text() if status_item else "-"),
+        ]
+
+        dlg, lay = build_popup_dialog(self, f"수집 정보 상세 — {bp.get('title') or ''}", (self._DETAIL_DIALOG_WIDTH, 0), (400, 0))
+        form = QFormLayout()
+        form.setSpacing(10)
+        for name, value in details:
+            value_lbl = parts.make_label(value, TEXT_PRIMARY, 12)
+            value_lbl.setWordWrap(True)
+            value_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            form.addRow(parts.make_label(name, TEXT_MUTED, 12), value_lbl)
+        lay.addLayout(form)
+        close_btn = parts.outline_btn("닫기")
+        close_btn.clicked.connect(dlg.close)
+        lay.addWidget(close_btn, 0, Qt.AlignmentFlag.AlignRight)
+        dlg.adjustSize()
+        dlg.resize(self._DETAIL_DIALOG_WIDTH, dlg.height())   # 높이만 내용에 맞추고 폭은 유지
+        dlg.show()
+
     def _show_cell_context_menu(self, pos) -> None:
         """셀 우클릭 — 클릭한 셀 하나의 텍스트만 클립보드에 복사하는 메뉴를 띄운다
         (프록시 테이블의 우클릭 메뉴 패턴과 동일한 뼈대: trigger/session.py의
@@ -582,11 +616,8 @@ class BlueprintListPage(QWidget):
 
         menu = QMenu(self)
         menu.setStyleSheet(theme.PROXY_CONTEXT_MENU_QSS)
-        copy_act = menu.addAction(f"'{self._COLUMNS[col]}' 복사")
-        self.table.add_copy_row_action(menu, row)
-        action = menu.exec(self.table.viewport().mapToGlobal(pos))
-        if action == copy_act:
-            self.table.copy_text(item.text())
+        self.table.add_copy_action(menu, row, col)
+        menu.exec(self.table.viewport().mapToGlobal(pos))
 
 
 class BlueprintPageBundle:
