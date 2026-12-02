@@ -165,15 +165,15 @@ def build_status_bar(open_log_viewer_callback):
 
     status_level = parts.make_label("", TEXT_MUTED, 11)
     status_level.setFixedWidth(48)
-    sbl.addWidget(status_level)
+    sbl.addWidget(status_level, 0, Qt.AlignmentFlag.AlignVCenter)
 
     status_msg = parts.make_label("대기 중", TEXT_MUTED, 11)
     status_msg.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
-    sbl.addWidget(status_msg, 1)
+    sbl.addWidget(status_msg, 1, Qt.AlignmentFlag.AlignVCenter)
 
     log_view_btn = parts.outline_btn("로그 전체 보기 ▲")
     log_view_btn.clicked.connect(open_log_viewer_callback)
-    sbl.addWidget(log_view_btn)
+    sbl.addWidget(log_view_btn, 0, Qt.AlignmentFlag.AlignVCenter)
 
     return status_bar, status_level, status_msg
 
