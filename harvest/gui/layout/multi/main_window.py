@@ -138,7 +138,11 @@ class MainWindowMulti(MainWindowBase, MainWindowTriggersMulti):
 
         self.dashboard_slot.setCurrentWidget(bundle.dashboard)
         self.step_slot.setCurrentWidget(bundle.dashboard.step_card_widget)
+        # 정제 페이지는 블루프린트마다 따로 있어 교체하면 첫 탭으로 열리므로, 보고 있던 탭을 이어받는다.
+        previous_page = getattr(self, "monitor_page", None)
         self.monitor_slot.setCurrentWidget(bundle.monitor_page)
+        if previous_page is not None and previous_page is not bundle.monitor_page:
+            bundle.monitor_page.tab_widget.setCurrentIndex(previous_page.tab_widget.currentIndex())
 
         # 상속(단일) 트리거 호환 — "활성 번들"의 페이지를 가리키는 별칭 유지
         self.dashboard = bundle.dashboard
