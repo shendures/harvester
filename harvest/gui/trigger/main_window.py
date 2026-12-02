@@ -118,11 +118,9 @@ class MainWindowTriggersSingle:
         self._worker = MultiprocessWorker(cfg, job_name)
         self._worker.new_row.connect(self.dashboard.add_row)
         self._worker.new_row.connect(self.monitor_page._add_realtime_row)
-        self._worker.progress.connect(self.update_progress)
         self._worker.log_message.connect(self.log_manager.append_log)
         self._worker.finished.connect(self._on_finished)
         self._worker.start()
-        self.reset_progress()
         self.global_toolbar.set_running(True)
         self.dashboard._update_step_ui(2)
 
@@ -167,7 +165,6 @@ class MainWindowTriggersSingle:
             return
 
         self.global_toolbar.set_running(False)
-        self.reset_progress()
         self.dashboard.set_running(False)
 
         if summary.get("interrupted"):
@@ -314,17 +311,6 @@ class MainWindowTriggersSingle:
         self.tray_manager.tray_icon.hide()
         QApplication.instance().quit()
 
-    def update_progress(self, done: int, total: int):
-        pct = int(done / total * 100) if total else 0
-        self.dashboard.prog_bar.setValue(pct)
-        self.dashboard.prog_pct.setText(f"{pct}%")
-        self.dashboard.prog_lbl.setText(f"진행률 · {done} / {total or '?'}")
-
-    def reset_progress(self):
-        self.dashboard.prog_bar.setValue(0)
-        self.dashboard.prog_pct.setText("0%")
-        self.dashboard.prog_lbl.setText("대기 중")
-
     def _update_status_bar(self, level: str, message: str):
         """last_log 시그널 수신 — 하단 상태바에 최신 로그 한 줄 표시"""
         color = LOG_LEVEL_COLORS.get(level, TEXT_SECONDARY)
@@ -465,30 +451,13 @@ class MainWindowTriggersMulti(MainWindowTriggersSingle):
         self._worker = MultiprocessWorker(cfg, job_name)
         self._worker.new_row.connect(dash.add_row)
         self._worker.new_row.connect(mon._add_realtime_row)
-        self._worker.progress.connect(
-            lambda done, total, d=dash: self._update_progress_for(d, done, total))
         self._worker.log_message.connect(self.log_manager.append_log)
         self._worker.finished.connect(self._on_finished)
         self._worker.start()
 
-        self._reset_progress_for(dash)
         self._broadcast_blueprint_status(seq_no, "running")
         self.global_toolbar.set_running(True)
         dash._update_step_ui(2)
-
-    # ── 진행률 (번들별) ────────────────────────────────
-    @staticmethod
-    def _update_progress_for(dash, done: int, total: int):
-        pct = int(done / total * 100) if total else 0
-        dash.prog_bar.setValue(pct)
-        dash.prog_pct.setText(f"{pct}%")
-        dash.prog_lbl.setText(f"진행률 · {done} / {total or '?'}")
-
-    @staticmethod
-    def _reset_progress_for(dash):
-        dash.prog_bar.setValue(0)
-        dash.prog_pct.setText("0%")
-        dash.prog_lbl.setText("대기 중")
 
     # ── 대기 큐 소비 (전체 수집/스케줄 공용) ────────────
     def _consume_pending_queue(self):
@@ -530,7 +499,6 @@ class MainWindowTriggersMulti(MainWindowTriggersSingle):
         dash, mon = bundle.dashboard, bundle.monitor_page
 
         self.global_toolbar.set_running(False)
-        self._reset_progress_for(dash)
         dash.set_running(False)
         self._broadcast_blueprint_status(seq_no, "done")
 

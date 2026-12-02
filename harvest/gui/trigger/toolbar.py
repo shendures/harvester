@@ -118,10 +118,6 @@ class GlobalToolbarTriggers:
 
         _reset_pages(self.dashboard, self.monitor_page)
 
-        mw = self._main_window()
-        if mw is not None:
-            mw.reset_progress()
-
     def set_running(self, v: bool):
         self._running = v
         self._style_run_btn(v)

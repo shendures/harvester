@@ -37,7 +37,6 @@ class MainWindowMulti(MainWindowBase, MainWindowTriggersMulti):
         self.stack = QStackedWidget()
         self.dashboard_slot = QStackedWidget()   # 블루프린트별 대시보드(나머지 카드) — "수집 목록"(5) 하단에 통합됨
         self.step_slot = QStackedWidget()        # 블루프린트별 "작업 진행 상태" 카드 — "수집 목록"(5) 위쪽에 통합됨
-        self.progress_slot = QStackedWidget()    # 블루프린트별 "대기중 상태바" — step_slot보다 더 위, 맨 위에 통합됨
         self.monitor_slot = QStackedWidget()     # 1 — 블루프린트별 데이터 정제(4탭)
         self.monitor_nav_list = MonitorTargetListPage()  # 1 좌측 — 정제 대상 선택용 경량 목록
         self.monitor_nav_list.blueprint_selected.connect(self._activate_blueprint)
@@ -65,14 +64,11 @@ class MainWindowMulti(MainWindowBase, MainWindowTriggersMulti):
         self.blueprint_list_page.settings_requested.connect(self._open_blueprint_settings)
         self.blueprint_list_page.stop_requested.connect(self._stop_crawl)
         # "대시보드"(구 NAV_MONITOR 페이지)를 "수집 목록" 위/아래에 통합한다 — 카드
-        # 순서를 "대기중 상태바 → 작업 진행 상태 → 수집 목록 → 세션 현황 → 수집
-        # 모니터링"으로 맞추기 위해 progress_slot(대기중 상태바)·step_slot(작업 진행
-        # 상태)을 이 순서로 위에, dashboard_slot(나머지 카드)을 아래에 붙인다. 세
-        # 슬롯의 소유권은 그대로 이 클래스가 갖고(_get_or_create_bundle이 계속
-        # addWidget으로 채움), 화면 배치만 여기서 주입한다. attach_progress_panel은
-        # attach_step_panel보다 반드시 나중에 호출해야 "작업 진행 상태" 위에 놓인다.
+        # 순서를 "작업 진행 상태 → 수집 목록 → 세션 현황 → 수집 모니터링"으로
+        # 맞추기 위해 step_slot(작업 진행 상태)을 위에, dashboard_slot(나머지
+        # 카드)을 아래에 붙인다. 슬롯의 소유권은 그대로 이 클래스가 갖고
+        # (_get_or_create_bundle이 계속 addWidget으로 채움), 화면 배치만 여기서 주입한다.
         self.blueprint_list_page.attach_step_panel(self.step_slot)
-        self.blueprint_list_page.attach_progress_panel(self.progress_slot)
         self.blueprint_list_page.attach_detail_panel(self.dashboard_slot)
 
         # 추가 순서가 곧 스택 인덱스이며 trigger/common.py의 NAV_* 상수와 일치해야 한다.
@@ -110,7 +106,6 @@ class MainWindowMulti(MainWindowBase, MainWindowTriggersMulti):
             # 다이얼로그에 얹혔다가 떼어지는 방식으로 쓰인다(_open_blueprint_settings).
             self.dashboard_slot.addWidget(bundle.dashboard)
             self.step_slot.addWidget(bundle.dashboard.step_card_widget)
-            self.progress_slot.addWidget(bundle.dashboard.progress_card_widget)
             self.monitor_slot.addWidget(bundle.monitor_page)
         return self._bundles[seq_no]
 
@@ -143,7 +138,6 @@ class MainWindowMulti(MainWindowBase, MainWindowTriggersMulti):
 
         self.dashboard_slot.setCurrentWidget(bundle.dashboard)
         self.step_slot.setCurrentWidget(bundle.dashboard.step_card_widget)
-        self.progress_slot.setCurrentWidget(bundle.dashboard.progress_card_widget)
         self.monitor_slot.setCurrentWidget(bundle.monitor_page)
 
         # 상속(단일) 트리거 호환 — "활성 번들"의 페이지를 가리키는 별칭 유지
