@@ -13,7 +13,7 @@ from PyQt6.QtWidgets import (
 from PyQt6.QtCore import (
     Qt, QTimer, QPoint, QRect, QRectF, QSize, QByteArray, pyqtSignal, QCoreApplication, QEvent,
 )
-from PyQt6.QtGui import ( QColor, QPalette, QFontMetrics, QIcon, QPixmap, QPainter, QPolygon, QKeySequence, QCursor, QPen )
+from PyQt6.QtGui import ( QColor, QPalette, QFontMetrics, QIcon, QPixmap, QPainter, QPolygon, QKeySequence, QCursor, QPen, QAction )
 from PyQt6.QtSvg import QSvgRenderer
 
 from harvest.core import utility
@@ -755,6 +755,7 @@ class EqualSpacingTable(QTableWidget):
     Public API
     ──────────
     fit_column(logical)          지정 컬럼 Auto-fit (더블클릭과 동일)
+    set_initial_column_weights(weights)  초기 분배를 균등 대신 컬럼별 가중치 비율로 지정
     matches_column_filters(row)  해당 행이 현재 활성 컬럼 필터를 모두 만족하는지
     clear_all_filters()          모든 컬럼 필터 초기화
     enable_header_checkbox(col)  col 헤더를 전체 선택 체크박스로 전환(필터·정렬 제외, headerCheckToggled)
@@ -812,6 +813,8 @@ class EqualSpacingTable(QTableWidget):
         self._col_padding = col_padding
         self._hscroll_handle = hscroll_handle
 
+        # 초기 분배 비율(컬럼별 가중치). None이면 균등 분배
+        self._initial_col_weights = None
         # True: 아직 사용자가 드래그한 적 없음 → 창 리사이즈 시 재분배
         self._is_equal_state = True
         # sectionResized 재진입 방지
@@ -994,16 +997,24 @@ class EqualSpacingTable(QTableWidget):
             return
 
         total = self._viewport_total()
-        base_w = max(1, total // n)
+        weights = self._initial_col_weights
+        if not weights or len(weights) != n:
+            weights = [1] * n
+        weight_sum = sum(weights)
         self._resizing = True
         try:
             for c in range(n):
-                self.setColumnWidth(c, base_w)
+                self.setColumnWidth(c, max(1, total * weights[c] // weight_sum))
         finally:
             self._resizing = False
 
         self._distribute(list(range(n)), total)
         self._is_equal_state = True
+
+    def set_initial_column_weights(self, weights) -> None:
+        """초기(드래그 전) 컬럼 폭을 균등 대신 weights 비율로 분배하도록 지정한다."""
+        self._initial_col_weights = list(weights)
+        self._redistribute()
 
     # ── 드래그 핸들러 — 해당 컬럼 크기 변경 후 나머지에 재배분 ──
     def _on_section_resized(self, logical: int, old_w: int, new_w: int):
@@ -1353,67 +1364,49 @@ class EqualSpacingTable(QTableWidget):
         pos = hdr.mapToGlobal(QPoint(hdr.sectionViewportPosition(logical), hdr.height()))
         menu.exec(pos)
 
-    # ── 행 복사 ───────────────────────────────────────
-    def rows_as_text(self, rows: list) -> str:
-        """행 번호 목록을 클립보드용 문자열로 만든다 — 한 행은 셀 텍스트를 탭으로 이은 한 줄,
-        여러 행은 줄바꿈으로 잇는다(엑셀·메모장에 그대로 붙여넣을 수 있다). 숨겨진 행은 빼고,
-        정렬이 행을 실제로 재배치하므로 행 번호 순서가 곧 화면 순서다. 텍스트 아이템이 없는
-        셀(체크박스·버튼 같은 cellWidget 컬럼)은 빈 문자열이다."""
-        lines = []
-        for row in sorted(set(rows)):
-            if not 0 <= row < self.rowCount() or self.isRowHidden(row):
-                continue
-            cells = (self.item(row, col) for col in range(self.columnCount()))
-            lines.append("\t".join(item.text() if item else "" for item in cells))
-        return "\n".join(lines)
-
-    def _copy_target_rows(self, clicked_row: int | None = None) -> list:
-        """복사할 행 — 선택 모드가 있으면 선택된 행, 없으면(NoSelection) 우클릭한 행이나 현재 행."""
-        if self.selectionMode() != QTableWidget.SelectionMode.NoSelection:
-            selected = {index.row() for index in self.selectedIndexes()}
-            if selected:
-                return sorted(selected)
-        row = clicked_row if clicked_row is not None else self.currentRow()
-        return [row] if row >= 0 else []
-
+    # ── 복사 ───────────────────────────────────────
     def copy_text(self, text: str) -> None:
-        """텍스트를 클립보드에 복사하고 안내 툴팁을 띄운다 — 행 복사와 셀 복사가 공유한다."""
+        """텍스트를 클립보드에 복사하고 안내 툴팁을 띄운다 — 우클릭 Copy와 Ctrl+C가 공유한다."""
         QApplication.clipboard().setText(text)
         QToolTip.showText(QCursor.pos(), "클립보드에 복사되었습니다", self)
 
-    def copy_rows(self, rows: list | None = None) -> None:
-        """행을 클립보드에 복사한다 — rows를 생략하면 선택·현재 행이다.
-        복사할 텍스트가 없으면(대상 행 없음·숨김) 클립보드를 건드리지 않는다."""
-        text = self.rows_as_text(self._copy_target_rows() if rows is None else rows)
-        if text:
-            self.copy_text(text)
+    def copy_current_cell(self) -> None:
+        """현재 셀의 값만 클립보드에 복사한다. 현재 셀이 없거나 텍스트 아이템이 없으면
+        (cellWidget 셀·숨김 행) 클립보드를 건드리지 않는다."""
+        row, col = self.currentRow(), self.currentColumn()
+        item = self.item(row, col) if row >= 0 and col >= 0 and not self.isRowHidden(row) else None
+        if item is not None:
+            self.copy_text(item.text())
 
-    def add_copy_row_action(self, menu: QMenu, row: int) -> None:
-        """자체 우클릭 메뉴를 가진 표가 "행 복사" 항목을 덧붙인다 — 누르면 그 행을 바로 복사한다."""
-        menu.addAction("행 복사").triggered.connect(lambda: self.copy_rows([row]))
+    def add_copy_action(self, menu: QMenu, row: int, col: int) -> QAction | None:
+        """우클릭 메뉴에 "Copy" 항목을 덧붙인다 — 누르면 그 셀의 값만 복사한다.
+        텍스트 아이템이 없는 셀(체크박스·버튼 같은 cellWidget)이면 항목을 만들지 않는다."""
+        item = self.item(row, col)
+        if item is None:
+            return None
+        action = menu.addAction("Copy")
+        action.triggered.connect(lambda: self.copy_text(item.text()))
+        return action
 
     def contextMenuEvent(self, event):
-        """기본 우클릭 메뉴("행 복사") — CustomContextMenu를 쓰는 표는 이 이벤트를 받지 않고
-        자기 메뉴에서 add_copy_row_action()으로 같은 항목을 넣는다."""
+        """기본 우클릭 메뉴 — "Copy" 한 항목(클릭한 셀 값만 복사). CustomContextMenu를 쓰는
+        표는 이 이벤트를 받지 않고 자기 메뉴에서 add_copy_action()으로 같은 항목을 넣는다."""
         index = self.indexAt(event.pos())
         if not index.isValid():
             return
-        rows = self._copy_target_rows(index.row())
-        if index.row() not in rows:
-            rows = [index.row()]
         menu = QMenu(self)
         menu.setStyleSheet(self.theme.PROXY_CONTEXT_MENU_QSS)
-        label = "행 복사" if len(rows) == 1 else f"선택한 {len(rows)}개 행 복사"
-        menu.addAction(label).triggered.connect(lambda: self.copy_rows(rows))
+        if self.add_copy_action(menu, index.row(), index.column()) is None:
+            return
         menu.exec(event.globalPos())
 
     # ── Qt 이벤트 오버라이드 ──────────────────────────
     def keyPressEvent(self, event):
-        """Ctrl+C는 선택(없으면 현재) 행을 복사한다. ↑/↓로 current 행이 바뀌면 rowKeyNavigated를
+        """Ctrl+C는 현재 셀의 값만 복사한다. ↑/↓로 current 행이 바뀌면 rowKeyNavigated를
         emit한다 — NoSelection 테이블처럼 itemClicked로만 행 전환을 처리하는 화면이 키보드로도
         같은 핸들러를 재사용할 수 있게 한다(current 셀 이동·스크롤은 Qt 기본 동작이 처리)."""
         if event.matches(QKeySequence.StandardKey.Copy):
-            self.copy_rows()
+            self.copy_current_cell()
             return
         previous_row = self.currentRow()
         super().keyPressEvent(event)
@@ -1776,13 +1769,8 @@ class ClickableRuleRow(QWidget):
 #  스케줄 등록 다이얼로그의 정제 규칙 설정이 공유하는 빌더
 # ══════════════════════════════════════════════════════
 # 이 리스트 순서는 화면 표시(위→아래) 순서일 뿐, preprocess.DataRefiner의 실제
-# 처리 순서와는 무관하다(2026-07-17, custom_rule 체크 시 remove_null_row가
-# 자동으로 켜지는 흐름이 "위 항목이 아래 항목 때문에 반응"하는 것처럼 보여
-# UX상 어색하다는 피드백으로 custom_rule을 remove_null_row보다 위로 이동 —
-# 실제 처리 순서는 여전히 remove_null_row가 먼저다, preprocess.py 참고).
+# 처리 순서와는 무관하다(preprocess.py 참고). custom_rule은 UI 맨 아래에 둔다.
 REFINE_RULE_DEFS = [
-    ("custom_rule",      "커스텀 정제 규칙 적용",
-     "사용자 정의 정제 함수를 적용합니다."),
     ("remove_null_row",  "모든 필드 null 행 제거",
      "모든 필드가 null·빈 값인 행만 삭제합니다."),
     ("trim_whitespace",  "문자열 공백 trim",
@@ -1795,6 +1783,8 @@ REFINE_RULE_DEFS = [
      "삭제 대상 외 결측값을 지정한 값으로 대체합니다."),
     ("cast_numeric",     "숫자 타입 변환",
      "문자열로 수집된 숫자 필드를 int / float으로 변환합니다."),
+    ("custom_rule",      "커스텀 정제 규칙 적용",
+     "사용자 정의 정제 함수를 적용합니다."),
 ]
 
 
