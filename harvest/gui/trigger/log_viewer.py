@@ -1,43 +1,21 @@
 # trigger/log_viewer.py
-# 전체 로그 확인 모달리스 다이얼로그(LogViewerDialog)와 그 검색창(SearchLineEdit).
+# 전체 로그 확인 모달리스 다이얼로그(LogViewerDialog). 검색창 SearchLineEdit는 harvest/gui/style.py.
 
 from datetime import datetime
 
 from PyQt6.QtWidgets import (
-    QDialog, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit,
+    QDialog, QVBoxLayout, QHBoxLayout, QLabel,
     QPushButton, QWidget, QTextEdit,
 )
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtGui import QTextDocument, QTextCursor
 
+from harvest.gui.style import SearchLineEdit
 from .common import (
     BG_PRIMARY, BG_HOVER, ACCENT, ACCENT_LIGHT, ACCENT_HOVER,
     TEXT_PRIMARY, TEXT_SECONDARY, TEXT_MUTED, BORDER, RED,
     LOG_LEVEL_COLORS, _default_dialog_qss,
 )
-
-
-class SearchLineEdit(QLineEdit):
-    """
-    한국어 IME 조합 중 글자도 즉시 검색에 반영하는 QLineEdit.
-
-    기본 QLineEdit.textChanged는 IME 조합이 확정(commit)될 때만 발생하므로
-    "수집"을 입력할 때 "수"를 누른 시점에는 신호가 오지 않습니다.
-    inputMethodEvent를 오버라이드하여 preedit(조합 중) 텍스트 변경 시에도
-    composing_changed 시그널을 emit, 실시간 검색을 가능하게 합니다.
-
-    [조합 완료 시 중복 호출 방지]
-    조합 완료 시 inputMethodEvent의 preeditString()이 ""가 되므로
-    committed + "" = committed — textChanged와 동일한 값이 전달됩니다.
-    _run_search() 내부에서 _last_keyword 비교로 중복 탐색을 차단합니다.
-    """
-    composing_changed = pyqtSignal(str)   # 조합 중 포함 전체 텍스트
-
-    def inputMethodEvent(self, event):
-        super().inputMethodEvent(event)       # 기본 IME 처리 유지 (화면 표시 등)
-        preedit   = event.preeditString()
-        committed = self.text()
-        self.composing_changed.emit(committed + preedit)
 
 
 class LogViewerDialog(QDialog):
