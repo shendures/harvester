@@ -70,7 +70,7 @@ def _apply_table_search_filter(table, search_box, count_lbl) -> None:
     매칭만으로 표시 여부가 정해진다. table.columnFiltersChanged에 연결해
     두면(호출부 참고) 정렬 직후에도 이 함수가 다시 실행되어, 정렬로 인해
     검색 결과가 풀리지 않는다."""
-    keyword = search_box.text().lower().strip()
+    keyword = search_box.search_text().lower().strip()
     visible = 0
     for r in range(table.rowCount()):
         show = not keyword or any(

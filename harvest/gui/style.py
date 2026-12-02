@@ -511,6 +511,35 @@ class NoFocusDelegate(QStyledItemDelegate):
         super().paint(painter, option, index)
 
 
+class SearchLineEdit(QLineEdit):
+    """
+    한국어 IME 조합 중 글자도 즉시 검색에 반영하는 QLineEdit.
+
+    기본 QLineEdit.textChanged는 IME 조합이 확정(commit)될 때만 발생하므로
+    "수집"을 입력할 때 "수"를 누른 시점에는 신호가 오지 않습니다.
+    inputMethodEvent를 오버라이드하여 preedit(조합 중) 텍스트 변경 시에도
+    composing_changed 시그널을 emit, 실시간 검색을 가능하게 합니다.
+    필터 함수는 text()가 아니라 search_text()(확정 + 조합 중 글자)를 읽어야 합니다.
+
+    조합 완료 시 preeditString()이 ""가 되어 committed + "" = committed —
+    textChanged와 동일한 값이 전달되므로 수신 쪽은 같은 값을 다시 처리해도 안전해야 합니다.
+    """
+    composing_changed = pyqtSignal(str)   # 조합 중 포함 전체 텍스트
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._preedit = ""
+
+    def inputMethodEvent(self, event):
+        super().inputMethodEvent(event)       # 기본 IME 처리 유지 (화면 표시 등)
+        self._preedit = event.preeditString()
+        self.composing_changed.emit(self.search_text())
+
+    def search_text(self) -> str:
+        """확정된 텍스트 + 현재 조합 중인 글자."""
+        return self.text() + self._preedit
+
+
 def _filter_list_items(list_widget: QListWidget, keyword: str) -> None:
     """검색어와 텍스트가 일치하지 않는 체크리스트 항목을 숨긴다(컬럼 필터
     팝업의 검색창 전용)."""
@@ -537,7 +566,7 @@ def _build_column_filter_widget(values: list, allowed: set):
     layout.setContentsMargins(8, 8, 8, 8)
     layout.setSpacing(6)
 
-    search_box = QLineEdit()
+    search_box = SearchLineEdit()
     search_box.setPlaceholderText("값 검색")
     layout.addWidget(search_box)
 
@@ -557,6 +586,7 @@ def _build_column_filter_widget(values: list, allowed: set):
     layout.addWidget(list_widget)
 
     search_box.textChanged.connect(lambda text: _filter_list_items(list_widget, text))
+    search_box.composing_changed.connect(lambda text: _filter_list_items(list_widget, text))
     select_all_cb.toggled.connect(lambda checked: _set_all_checked(list_widget, checked))
 
     parts = Parts()

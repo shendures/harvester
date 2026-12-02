@@ -4,7 +4,7 @@ from harvest.core import customized_settings
 from harvest.core.preprocess import custom_rule_exists
 
 from PyQt6.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QLineEdit,
+    QWidget, QVBoxLayout, QHBoxLayout,
     QTabWidget, QCheckBox, QTableWidgetItem,
 )
 from PyQt6.QtCore import Qt, QSize
@@ -12,7 +12,7 @@ from PyQt6.QtGui import QColor
 
 from harvest.gui.trigger import MonitorPageTriggers
 from harvest.gui.trigger.common import _sync_custom_rule_checkbox, _set_custom_rule_row_visible, ROW_ORIGIN_ROLE
-from harvest.gui.style import EqualSpacingTable, build_refine_rule_rows, _load_svg_icon, Divider
+from harvest.gui.style import SearchLineEdit, EqualSpacingTable, build_refine_rule_rows, _load_svg_icon, Divider
 from ..common import (
     parts, build_scroll_body, build_stat_summary_card,
     build_popup_dialog, build_master_detail_splitter,
@@ -128,10 +128,11 @@ class MonitorPageSingle(QWidget, MonitorPageTriggers, ActiveBlueprintMixin):
 
         tbl_ctrl = QHBoxLayout()
 
-        self.search_box = QLineEdit()
+        self.search_box = SearchLineEdit()
         self.search_box.setPlaceholderText("🔍 검색")
         self.search_box.setFixedWidth(220)
         self.search_box.textChanged.connect(self._apply_filter)
+        self.search_box.composing_changed.connect(self._apply_filter)
         tbl_ctrl.addWidget(self.search_box)
 
         self.count_lbl = parts.count_badge("0 rows", ACCENT_LIGHT)
@@ -253,10 +254,11 @@ class MonitorPageSingle(QWidget, MonitorPageTriggers, ActiveBlueprintMixin):
         rtcw, rtc = parts.card_widget("정제 데이터 (REFINED)")
         ref_ctrl = QHBoxLayout()
 
-        self.refined_search_box = QLineEdit()
+        self.refined_search_box = SearchLineEdit()
         self.refined_search_box.setPlaceholderText("🔍 검색")
         self.refined_search_box.setFixedWidth(220)
         self.refined_search_box.textChanged.connect(self._apply_refined_filter)
+        self.refined_search_box.composing_changed.connect(self._apply_refined_filter)
         ref_ctrl.addWidget(self.refined_search_box)
 
         self.refined_count_lbl = parts.count_badge("— rows", GREEN)
@@ -303,10 +305,11 @@ class MonitorPageSingle(QWidget, MonitorPageTriggers, ActiveBlueprintMixin):
         # 한쪽에 속하지 않으면서도 그 둘과 같은 영역에 있다는 인상을 주기 위함.
         popout_row = QHBoxLayout()
 
-        self.cmp_search_box = QLineEdit()
+        self.cmp_search_box = SearchLineEdit()
         self.cmp_search_box.setPlaceholderText("🔍 검색")
         self.cmp_search_box.setFixedWidth(220)
         self.cmp_search_box.textChanged.connect(self._apply_compare_filter)
+        self.cmp_search_box.composing_changed.connect(self._apply_compare_filter)
         popout_row.addWidget(self.cmp_search_box)
         popout_row.addStretch()
         cmp_popout_btn = parts.outline_btn("")
