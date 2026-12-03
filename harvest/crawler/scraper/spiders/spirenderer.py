@@ -56,6 +56,7 @@ class HtmlSeleniumSpider(BaseExtractorSpider):
 
         except Exception as e:
             self.logger.error('Exception during start_requests: %s', e)
+            engine.report_not_started(f"브라우저 실행 또는 요청 생성 오류: {e}")
 
     def _try_login(self, conditions, seq_no) -> bool:
         """로그인이 필요 없는 사이트는 즉시 True. 필요한 사이트는 login/{seq_no}.py로

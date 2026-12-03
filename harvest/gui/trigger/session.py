@@ -257,7 +257,10 @@ class SessionSettingsPageTriggers:
                 t.blockSignals(False)
                 t.setUpdatesEnabled(True)
 
-        self._log("info", f"Import 완료: {added}개 추가 / {skipped}개 중복 제외 ← {path}")
+        if added:
+            self._log("ok", f"Import 완료: {added}개 추가 / {skipped}개 중복 제외 ← {path}")
+        else:
+            self._log("warn", f"Import 결과 추가 없음: {skipped}개 모두 중복 ← {path}")
 
     def _test_all_proxies(self):
         """
@@ -268,7 +271,7 @@ class SessionSettingsPageTriggers:
         Import/+ 추가/테이블 조작이 동시에 일어나지 않도록 막는다.
         """
         if not self._proxy_rows:
-            self._log("info", "연결 테스트 요청 — 등록된 프록시 없음")
+            self._log("warn", "연결 테스트 불가 — 등록된 프록시 없음")
             return
 
         self.pw.setEnabled(False)
@@ -285,7 +288,11 @@ class SessionSettingsPageTriggers:
 
     def _on_connection_test_finished(self, alive: int, dead: int):
         self._proxy_test_thread = None
-        self._log("info", f"연결 테스트 완료 — 정상 {alive}건, 응답 없음 {dead}건")
+        if not dead:
+            level = "ok"
+        else:
+            level = "warn" if alive else "err"
+        self._log(level, f"연결 테스트 완료 — 정상 {alive}건, 응답 없음 {dead}건")
 
     def _add_proxy_dialog(self):
         """새 프록시 추가 Dialog를 띄운다."""

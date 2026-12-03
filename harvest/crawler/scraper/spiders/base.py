@@ -49,7 +49,7 @@ class BaseExtractorSpider(scrapy.Spider):
     def start_requests(self):
         """모든 수집 목록의 URL을 예약한다."""
         # glean은 여기서 지연 import — engine.py와의 순환 임포트 방지
-        from harvest.crawler import glean
+        from harvest.crawler import engine, glean
         try:
             url_list = glean.get_grains(self.request_info)
             for url in url_list:
@@ -58,6 +58,7 @@ class BaseExtractorSpider(scrapy.Spider):
 
         except Exception as e:
             self.logger.error('Exception during start_requests: %s', e)
+            engine.report_not_started(f"요청 생성 오류: {e}")
 
     def build_start_request(self, url: str, callback):
         """URL 하나의 첫 요청을 만든다. 페이지 규칙이 있으면 첫 페이지 요청에 진행 상태를 싣는다."""

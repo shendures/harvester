@@ -15,6 +15,7 @@ from PyQt6.QtWidgets import (
 from PyQt6.QtCore import Qt, QTimer, QDate
 from PyQt6.QtGui import QColor
 
+from harvest.core import conf
 from harvest.core.conf import BlueprintStorage, get_spider_mode
 from harvest.core import utility
 from harvest.core import customized_settings
@@ -205,6 +206,11 @@ class SchedulerPageTriggers:
             },
         }
 
+        # 렌더링 대상에만 저장한다 — 키가 없으면 실행 때 수집 대상 설정을 따른다
+        show_browser_chk = sched_info_dict["show_browser_chk"]
+        if get_spider_mode(BlueprintStorage().get(common_fields["seq_no"]) or {}) == "html_render":
+            common_fields["show_browser"] = show_browser_chk.isChecked()
+
         auto_save_source  = "refined" if sched_info_dict["auto_src_ref_btn"].isChecked() else "raw"
         refine_checkboxes = sched_info_dict["refine_checkboxes"]
         refine_fill_input = sched_info_dict["refine_fill_input"]
@@ -232,6 +238,9 @@ class SchedulerPageTriggers:
             for key in ("task_nm", "seq_no", "callback_url", "delay", "threads",
                         "timeout", "retry", "user_agent", "cookie", "proxy"):
                 target[key] = common_fields[key]
+            target.pop("show_browser", None)
+            if "show_browser" in common_fields:
+                target["show_browser"] = common_fields["show_browser"]
             target["extract"]["file"].update(common_fields["extract"]["file"])
             target["extract"]["db"].update(common_fields["extract"]["db"])
             target["extract"]["auto_save"] = True
@@ -266,13 +275,19 @@ class SchedulerPageTriggers:
             # seq_no가 없는(구버전) 스케줄이거나 대상 블루프린트가 삭제된 경우 —
             # 활성 블루프린트로 폴백(기존 동작 유지)
             blueprint = deepcopy(BlueprintStorage().read())
+            conf._report(
+                "warn",
+                f"[스케줄] '{s['task_nm']}' 수집 대상 없음 — '{blueprint.get('title')}'(으)로 대신 실행")
         self.sched_task.update(blueprint)
         self.sched_task.update(s)
         # sched_task는 재사용되므로 이전 대상의 값이 남지 않게 매번 대입한다.
-        self.sched_task["show_browser"] = (
-            (blueprint.get("collect_settings") or {}).get("show_browser", True)
-        )
+        self.sched_task["show_browser"] = s.get("show_browser", self._blueprint_show_browser(blueprint))
         self.schedule_run.emit(self.sched_task)
+
+    @staticmethod
+    def _blueprint_show_browser(blueprint: dict) -> bool:
+        """수집 대상의 수집 설정에 저장된 "브라우저 창 표시" 값(없으면 표시)."""
+        return (blueprint.get("collect_settings") or {}).get("show_browser", True)
 
     def _register_timer(self, idx):
         schedules = store.get_schedules()
@@ -323,9 +338,14 @@ class SchedulerPageTriggers:
             f"color:{ACCENT_LIGHT}; font-size:13px; font-weight:bold; "
             f"background:transparent; border:none;")
 
-    def mark_done(self, job_name: str, total: int | None = None):
-        """작업 완료 후 interval에 따라 next run_at 자동 계산하여 재스케줄링"""
+    def mark_done(self, job_name: str, total: int | None = None) -> datetime | None:
+        """작업 종료 후 interval에 따라 next run_at 자동 계산하여 재스케줄링
+
+        Returns:
+            다음 실행 시각. 1회 스케줄(삭제됨)이거나 이름이 같은 스케줄이 없으면 None.
+        """
         now = datetime.now()
+        next_run = None
         for i, s in enumerate(store.get_schedules()):
             if s["task_nm"] != job_name:
                 continue
@@ -336,7 +356,9 @@ class SchedulerPageTriggers:
             if iv_key not in self._RECUR_STEP:
                 store.remove_schedule(i)
                 self._refresh_table()
-                return
+                # 저장하지 않으면 다음 기동 때 이미 실행한 스케줄을 "실행하지 않음"으로 알리게 된다
+                self._save_schedules_to_json()
+                return None
             # 대기 큐에 밀려 늦게 실행되는 등 지연이 한 주기를 넘어도 다음 실행
             # 시각이 과거에 남지 않도록 _advance_to_future()로 한 번 더 보정
             # (과거에 남으면 _register_timer()가 즉시 재실행시키는 것과 같은 버그).
@@ -346,6 +368,7 @@ class SchedulerPageTriggers:
             self._register_timer(i)
         self._refresh_table()
         self._save_schedules_to_json()
+        return next_run
 
     def _save_schedules_to_json(self):
         try:
@@ -360,7 +383,7 @@ class SchedulerPageTriggers:
             with open(self.file_path, "w", encoding="utf-8") as f:
                 json.dump(serializable, f, ensure_ascii=False, indent=2)
         except Exception as e:
-            print(f"[SchedulerPage] 스케줄 저장 실패: {e}")
+            conf._report("err", f"[스케줄] 저장 실패 — 다음 실행 때 변경 내용이 사라질 수 있음: {e}")
 
     _RECUR_STEP = {"daily": timedelta(days=1), "weekly": timedelta(weeks=1), "monthly": timedelta(days=30)}
 
@@ -388,6 +411,7 @@ class SchedulerPageTriggers:
             with open(target, "r", encoding="utf-8") as f:
                 saved = json.load(f)
             if not isinstance(saved, list):
+                conf._report("err", "[스케줄] 저장 파일 형식 오류 — 스케줄을 불러오지 못함")
                 return
             now = datetime.now()
             for entry in saved:
@@ -396,6 +420,8 @@ class SchedulerPageTriggers:
                     run_at_dt  = (datetime.fromisoformat(run_at_raw)
                                   if isinstance(run_at_raw, str) else None)
                     iv_key = entry.get("schedule", {}).get("interval")
+                    missed = (run_at_dt is not None and run_at_dt < now
+                              and entry["schedule"].get("status") != "완료")
                     if iv_key == "date" and run_at_dt and run_at_dt < now:
                         entry["schedule"]["status"] = "완료"
                         entry["schedule"]["run_at"]  = None
@@ -404,14 +430,21 @@ class SchedulerPageTriggers:
                     else:
                         entry["schedule"]["run_at"] = run_at_dt
                     store.add_schedule(entry)
+                    if missed:
+                        next_run = entry["schedule"]["run_at"]
+                        following = f" (다음 실행: {next_run:%Y-%m-%d %H:%M})" if next_run else ""
+                        conf._report(
+                            "warn",
+                            f"[스케줄] '{entry.get('task_nm')}' 예약 시각({run_at_dt:%Y-%m-%d %H:%M}) 지남 — "
+                            f"실행하지 않음{following}")
                 except Exception as e:
-                    print(f"[SchedulerPage] 스케줄 항목 복원 실패: {e}")
+                    conf._report("err", f"[스케줄] 항목 불러오기 실패 — 목록에서 제외: {e}")
                     continue
             for idx, s in enumerate(store.get_schedules()):
                 if s["schedule"].get("status") != "완료":
                     self._register_timer(idx)
         except Exception as e:
-            print(f"[SchedulerPage] 스케줄 파일 로드 실패: {e}")
+            conf._report("err", f"[스케줄] 저장 파일 불러오기 실패 — 스케줄을 불러오지 못함: {e}")
 
     def _manage_schedule_task(self, sched_task=None, idx=None):
         """
@@ -601,9 +634,22 @@ class SchedulerPageTriggers:
         # 대상 블루프린트가 렌더링(html_render) 모드면 Threads/Delay 범위를 안전
         # 상한/하한으로 좁힌다 (단일 소스: customized_settings.get_render_safety_limits()).
         # 상한/하한을 넘으려는 시도는 상시 문구 대신 QToolTip 말풍선으로만 안내한다.
+        sched_show_browser_chk = QCheckBox("브라우저 창 표시")
+        initial_blueprint = BlueprintStorage().get(sched_blueprint_combo.currentData()) or {}
+        default_show_browser = self._blueprint_show_browser(initial_blueprint)
+        sched_show_browser_chk.setChecked(
+            s.get("show_browser", default_show_browser) if sched_task == "수정" else default_show_browser
+        )
+        sched_blueprint_combo.currentIndexChanged.connect(
+            lambda _: sched_show_browser_chk.setChecked(self._blueprint_show_browser(
+                BlueprintStorage().get(sched_blueprint_combo.currentData()) or {}))
+        )
+
         def _apply_render_safety_limits(seq_no):
             blueprint = BlueprintStorage().get(seq_no) or {}
-            if get_spider_mode(blueprint) == "html_render":
+            is_render = get_spider_mode(blueprint) == "html_render"
+            sched_show_browser_chk.setVisible(is_render)
+            if is_render:
                 apply_render_safety_limits(
                     sched_threads, sched_delay, customized_settings.get_render_safety_limits()
                 )
@@ -628,6 +674,7 @@ class SchedulerPageTriggers:
             cs_row.addWidget(w)
         cs_row.addStretch()
         root.addLayout(cs_row)
+        root.addWidget(sched_show_browser_chk, alignment=Qt.AlignmentFlag.AlignLeft)
         root.addSpacing(12)
         root.addWidget(Divider())
         root.addSpacing(12)
@@ -1052,6 +1099,7 @@ class SchedulerPageTriggers:
             "threads":      sched_threads,
             "timeout":      sched_timeout,
             "retry":        sched_retry,
+            "show_browser_chk": sched_show_browser_chk,
             "interval":     sched_interval,
             "d_h": self.d_h,   "d_m": self.d_m,   "d_s": self.d_s,
             "w_day": self.w_day,
@@ -1086,4 +1134,6 @@ class SchedulerPageTriggers:
         root.addLayout(_build_dialog_button_row(apply_btn, cancel_btn))
 
         dlg.adjustSize()
+        # 대상에 따라 체크박스가 나타나고 사라진다 — 앞선 연결들이 표시를 바꾼 뒤 크기를 맞춘다
+        sched_blueprint_combo.currentIndexChanged.connect(lambda _: _resize_dialog_to_fit(dlg))
         dlg.exec()
