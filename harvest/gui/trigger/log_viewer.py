@@ -2,6 +2,7 @@
 # 전체 로그 확인 모달리스 다이얼로그(LogViewerDialog). 검색창 SearchLineEdit는 harvest/gui/style.py.
 
 from datetime import datetime
+from html import escape
 
 from PyQt6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QLabel,
@@ -24,11 +25,13 @@ class LogViewerDialog(QDialog):
     - LogView를 대체: _html_history 버퍼, append_log(), clear_all(), last_log 시그널 자체 보유
     - 앱 시작 시 싱글턴으로 생성되어 백그라운드에서 로그를 처음부터 축적
     - 닫기(×) 버튼은 hide()로 처리 — 실제 파괴 없이 재오픈 가능
-    - 레벨 필터(ALL / INFO / WARN / ERR) 및 키워드 검색 지원
+    - 레벨 필터(ALL / INFO / OK / WARN / ERR) 및 키워드 검색 지원
     """
 
     # last_log: 하단 상태바에 최신 로그 한 줄을 실시간 전달하는 시그널
     last_log = pyqtSignal(str, str)   # (level, message)
+    # report: 작업 스레드에서도 부를 수 있는 로그 입구 — emit하면 append_log는 메인 스레드에서 실행된다
+    report = pyqtSignal(str, str)     # (level, message)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -43,6 +46,7 @@ class LogViewerDialog(QDialog):
         self.setMinimumSize(520, 320)
         self.setStyleSheet(_default_dialog_qss())
         self._build()
+        self.report.connect(self.append_log)
 
     def append_log(self, level: str, message: str) -> None:
         """
@@ -56,7 +60,7 @@ class LogViewerDialog(QDialog):
         line_html = (
             f'<span style="color:{TEXT_MUTED};">{ts}</span> '
             f'<span style="color:{color}; font-weight:bold;">{tag}</span> '
-            f'<span style="color:{TEXT_SECONDARY};">{message}</span>'
+            f'<span style="color:{TEXT_SECONDARY};">{escape(message)}</span>'
         )
         self._html_history.append((level, line_html))
         if self.isVisible() and self._passes_filter(level):
@@ -99,7 +103,7 @@ class LogViewerDialog(QDialog):
         filter_row = QHBoxLayout()
         filter_row.setSpacing(6)
         self._filter_btns: dict[str, QPushButton] = {}
-        for lv in ["ALL", "INFO", "WARN", "ERR"]:
+        for lv in ["ALL", "INFO", "OK", "WARN", "ERR"]:
             btn = QPushButton(lv)
             btn.setCheckable(True)
             btn.setChecked(lv == "ALL")

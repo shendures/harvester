@@ -92,9 +92,9 @@ QWidget 트리 구성만 담당(동작 로직 없음), 같은 이름의 `harvest
 | `common.py` | (다수 함수) | 공용 허브 — task 설정 적용, 추출/DB 설정 UI 빌더, 모달 다이얼로그 골격·버튼 행(`_build_modal_dialog`/`_build_dialog_button_row`), 모달 허용 판정 `_modal_allowed(task)`(`task_nm` 없음 + `batch_meta.total<=1`일 때만 허용), 실행 실패 안내 `_show_aborted_dialog()`, 트레이 접근 `_get_tray_manager()` |
 | `auth.py` | `AuthManagerPageTriggers` | 자격증명 추가/삭제/내보내기 |
 | `dashboard.py` | `DashboardPageTriggers` | 실시간 행 추가, 세션 현황, CSV 내보내기 |
-| `log_viewer.py` | `LogViewerDialog` | 로그 뷰어(레벨 필터 + 키워드 검색) |
-| `main_window.py` | `MainWindowTriggersSingle/Multi` | **오케스트레이션 핵심** — 워커 실행, 완료 후 정제·저장·스케줄 재무장 총괄. `_on_finished()`가 종료를 interrupted/aborted/0건/정상으로 나눠 처리하고(aborted·0건도 스케줄 재무장과 대기 큐 소비는 계속), 모달이 금지된 실행의 실패는 트레이 알림 + 대시보드 배너로 알린다. 다중은 `_record_batch_outcome()`이 선택·전체 수집의 마지막 건에서 성공/0건/실패 요약 로그를 남긴다 |
-| `monitor.py` | `MonitorPageTriggers` | 정제 실행(`preprocess.DataRefiner`), 파일/DB 저장(`db_conn.save_db`). 자동 저장(`notify_empty=False`)에서는 정제 불가·오류 팝업을 로그로 대체하고, 무인 실행의 저장 실패는 트레이 알림도 띄운다 |
+| `log_viewer.py` | `LogViewerDialog` | 로그 뷰어(레벨 필터 ALL/INFO/OK/WARN/ERR + 키워드 검색). 플래그의 뜻은 [ARCHITECTURE.md](ARCHITECTURE.md) 3.5절 |
+| `main_window.py` | `MainWindowTriggersSingle/Multi` | **오케스트레이션 핵심** — 워커 실행, 완료 후 정제·저장·스케줄 재무장 총괄. `_on_finished()`가 종료를 interrupted/aborted/0건/정상으로 나눠 처리하고(aborted·0건도 스케줄 재무장과 대기 큐 소비는 계속), 모달이 금지된 실행의 실패는 트레이 알림 + 대시보드 배너로 알린다. 다중은 `_record_batch_outcome()`이 선택·전체 수집의 마지막 건에서 성공/경고/0건/실패 요약 로그를 남긴다. 요청 결과 판정과 자동 정제·저장은 단일·다중 공용 `_finish_collected()`/`_run_auto_save()`가 맡고, `_log_collection_done()`이 작업별 플래그를 모아 마무리 로그를 남긴다 |
+| `monitor.py` | `MonitorPageTriggers` | 정제 실행(`preprocess.DataRefiner`), 파일/DB 저장(`db_conn.save_db`). 두 함수는 로그 플래그(ok/warn/err)를 반환한다. 자동 저장(`notify_empty=False`)에서는 정제 불가·오류 팝업을 로그로 대체하고, 무인 실행의 저장 실패는 트레이 알림도 띄운다 |
 | `scheduler.py` | `SchedulerPageTriggers` | 스케줄 등록/수정, QTimer 카운트다운, `schedules.json` 영속화 |
 | `session.py` | `SessionSettingsPageTriggers` | 프록시 추가/삭제/Import, 병렬 헬스체크 |
 | `statistics.py` | `StatisticsPageTriggers` | KPI·분포·세션 이력 재계산, 신뢰구간·회차별 패턴 기반 수집 상태 평가(`evaluate`, 판정은 최근 5회 수집 창). 블루프린트 검증 `engine.validate_blueprint_conditions()`를 호출하는 유일한 GUI 모듈 |
@@ -151,6 +151,7 @@ Scrapy가 동적으로 로드하는 구성요소를 모은 패키지입니다. `
 | `settings.py` | — | Scrapy 기본 설정(동시요청 수, 미들웨어/파이프라인 등록) |
 | `items.py` | `DonasItem`, `DonasItemLoader` | 스키마 사전선언 없이 임의 키를 담는 동적 Item |
 | `middlewares.py` | `LatencyTrackingMiddleware`, `RateLimitedProxyMiddleware`, `DelaySchedulerMiddleware`, `RandomUserAgentMiddleware`, `RandomCookieMiddleware` | 지연시간 측정, 프록시 레이트리밋+재스케줄, UA/쿠키 랜덤화 |
+| `exceptions.py` | `RequeuedRequest` | 프록시 한도로 다시 예약한 요청 표시(`IgnoreRequest` 상속) — `middlewares`가 던지고 errback이 보고를 건너뜀 |
 | `pipelines.py` | `LoadItemPipeline` | 유일한 파이프라인 — 결과를 `RESULT_INFO:{json}`로 stdout 출력만 함 |
 | `spiders/base.py` | `BaseExtractorSpider` | 공통 베이스(URL 목록→요청 생성, `${page:...}` 다음 페이지 요청·중단 판정), `name` 없어 단독 실행 불가 |
 | `spiders/spihtml.py` | `HtmlExtractorSpider` | 정적 HTML XPath 추출 |
@@ -224,7 +225,7 @@ Scrapy가 동적으로 로드하는 구성요소를 모은 패키지입니다. `
 
 PostgreSQL/MySQL/MongoDB 3종을 지원하는 순수 DB 접근 계층입니다(Qt/Scrapy 의존
 없음). `_check_db_connect_info()`(연결 검증+실패 원인 분류, 출력 설정의 "연결 테스트"에서 호출), `read_db_data()`,
-`save_db(mode=append|overwrite)`를 제공합니다.
+`save_db(mode=append|overwrite)`를 제공합니다. 연결 문제는 `DBConnectionError`로 구분해 던지며(`_is_connection_error()`), 재시도 없이 호출 측이 저장을 중단합니다. `_check_db_table_exists()`도 연결을 확인하지 못하면 `False`가 아니라 이 예외를 던집니다.
 
 **의존**: `sqlalchemy`, `pymongo`, `harvest/config/env/config.py`(접속 정보 로더) · **피의존**: `harvest/config/create_request_info.py`, `harvest/gui/trigger/common.py`·`monitor.py`(출력 설정 UI).
 
@@ -267,10 +268,10 @@ PostgreSQL/MySQL/MongoDB 3종을 지원하는 순수 DB 접근 계층입니다(Q
 | `harvest/gui/trigger/*` | `harvest/gui/style.py`, `harvest/core/conf.py`, `harvest/crawler/worker.py`(main_window), `harvest/crawler/engine.py`(statistics), `harvest/core/db_conn.py`·`harvest/core/preprocess.py`(common/monitor), `harvest/core/customized_settings.py`·`harvest/core/utility.py` |
 | `harvest/gui/style.py` | `harvest/core/utility.py` |
 | `harvest/crawler/worker.py` | `harvest/core/utility.py`, `harvest/crawler/engine.py`, `harvest/core/customized_settings.py`, `harvest/core/conf.py` |
-| `harvest/crawler/engine.py` | `harvest/core/utility.py`, `harvest/core/conf.py`, `scraper.items`, `scraper.spiders.*` |
+| `harvest/crawler/engine.py` | `harvest/core/utility.py`, `harvest/core/conf.py`, `scraper.items`, `scraper.exceptions`, `scraper.spiders.*` |
 | `harvest/crawler/glean.py` | `harvest/core/utility.py` |
 | `harvest/crawler/scraper/spiders/*` | `harvest/crawler/engine.py`, `harvest/crawler/glean.py`, `harvest/core/utility.py`, (renderer만) `harvest/core/conf.py` |
-| `harvest/crawler/scraper/pipelines.py`·`middlewares.py` | 없음(문자열 경로로 동적 로드) |
+| `harvest/crawler/scraper/pipelines.py`·`middlewares.py` | `middlewares`만 `scraper.exceptions` (둘 다 문자열 경로로 동적 로드) |
 | `harvest/core/conf.py` | `harvest/core/customized_settings.py`, `harvest/core/utility.py` |
 | `harvest/core/customized_settings.py` / `harvest/core/utility.py` | 없음 |
 | `harvest/core/db_conn.py` | `harvest/config/env/config.py` |

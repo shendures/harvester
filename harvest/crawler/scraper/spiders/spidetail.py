@@ -20,6 +20,7 @@ class DetailExtractorSpider(BaseExtractorSpider):
 
         except Exception as e:
             self.logger.error('Exception during start_requests: %s', e)
+            engine.report_not_started(f"요청 생성 오류: {e}")
 
     def start_requests_detail(self, response):
         try:

@@ -22,6 +22,7 @@ class MainWindowBase(QMainWindow):
         self.setMinimumSize(960, 640)
         self._worker = None
         self._pending_queue = []   # 스케줄/배치 공용 순차 대기 큐 (FIFO)
+        self._run_levels = []      # 큐가 빌 때까지 끝난 작업별 결과 플래그("ok"/"warn"/"err")
 
         # _build() 안에서 만들어지는 모든 페이지가 self.window().log_manager로 즉시
         # 참조할 수 있도록 _build()보다 먼저 생성한다.

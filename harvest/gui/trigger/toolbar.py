@@ -47,7 +47,6 @@ class GlobalToolbarTriggers:
             self.set_running(False)
             self._set_step_ui(0)
             self._full_reset()
-            self._log("warn", "수집 중단 — 수집 대기 상태로 초기화")
 
     def _step_to_setting(self):
         """[단계 1: 수집 세팅] 처리"""

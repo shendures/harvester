@@ -521,10 +521,3 @@ class MonitorPageSingle(QWidget, MonitorPageTriggers, ActiveBlueprintMixin):
         # needs_cleaning과 스크립트 존재 여부를 함께 봐서 무조건 강제 재설정하는
         # 별도 규칙을 쓰므로 이 규칙과는 다르다 — 단, 최초 진입은 경고 없이).
         _sync_custom_rule_checkbox(self._current_task.get("seq_no"), self._rule_checkboxes)
-
-        if not self._collected_data:
-            # EXTRACT 버튼 클릭이 아닌 수집 완료 후 자동 호출이므로 모달 대신 로그만 남긴다
-            lm = getattr(self.window(), "log_manager", None)
-            if lm:
-                lm.append_log("warn", "수집 데이터 없음 — 추출/정제 건너뜀")
-            return

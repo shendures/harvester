@@ -53,11 +53,24 @@ class MainWindowTriggersSingle:
             btn.setChecked(idx == stack_idx)
         self._reload_stats_if_needed(stack_idx)
 
-    def _mark_schedule_done(self, task: dict, *, total: int) -> None:
-        """task가 스케줄 실행(task_nm 보유)이면 schedule_page에 완료 표시한다."""
+    def _mark_schedule_done(self, task: dict, *, total: int | None) -> datetime | None:
+        """task가 스케줄 실행(task_nm 보유)이면 schedule_page에 종료 표시하고 다음 실행 시각을 반환한다."""
         job_name = task.get("task_nm")
         if job_name:
-            self.schedule_page.mark_done(job_name, total=total)
+            return self.schedule_page.mark_done(job_name, total=total)
+        return None
+
+    def _rearm_stopped_schedule(self, task: dict) -> None:
+        """중지된 스케줄 작업(실행 중이던 것·큐에서 취소된 것)의 다음 실행을 예약한다.
+
+        중지는 정상 종료와 같은 규칙으로 재무장하되, 부분 수집량은 결과로 남기지 않는다(total=None).
+        """
+        job_name = task.get("task_nm")
+        if not job_name:
+            return
+        next_run = self._mark_schedule_done(task, total=None)
+        outcome = f"다음 실행 {next_run:%Y-%m-%d %H:%M}으로 예약" if next_run else "다음 실행 예약 없음(1회 스케줄)"
+        self.log_manager.append_log("info", f"[스케줄] '{job_name}' 중지됨 — {outcome}")
 
     def _reset_all_pages(self):
         _reset_pages(self.dashboard, self.monitor_page)
@@ -97,18 +110,132 @@ class MainWindowTriggersSingle:
         self._reset_all_pages()
 
     def _log_task_defined(self, task: dict) -> None:
-        """수집 작업 정의 로그 — 순차 실행의 첫 작업이면 헤더를, 이어 'i/N번째 제목'을 남긴다."""
+        """수집 작업 정의 로그 — 1건이면 한 줄, 순차 실행이면 첫 작업에 헤더를 붙여 'i/N번째 제목'을 남긴다."""
         meta = task.get("batch_meta") or {"index": 0, "total": 1}
+        label = task.get("title") or task.get("task_nm") or task.get("seq_no")
+        if meta["total"] <= 1:
+            self.log_manager.append_log("info", f"[{task.get('job')}] '{label}' 실행")
+            return
         if meta["index"] == 0:
             self.log_manager.append_log(
                 "info", f"[{task.get('job')}] 총 {meta['total']}건 순차 실행 시작")
-        label = task.get("title") or task.get("task_nm") or task.get("seq_no")
         self.log_manager.append_log("info", f"{meta['index'] + 1}/{meta['total']}번째 '{label}'")
 
-    def _log_collection_done(self) -> None:
-        """대기 큐에 올라간 모든 수집 작업이 끝났을 때만 수집 완료 로그를 남긴다."""
-        if not self._pending_queue:
-            self.log_manager.append_log("info", "수집 완료")
+    def _log_collection_done(self, problems: list | None = None) -> None:
+        """대기 큐의 모든 작업이 끝났을 때만, 그동안 쌓인 작업별 플래그로 마무리 로그를 남긴다.
+
+        problems: 방금 끝난 작업에서 생긴 문제 이름 — 1건 실행이면 마무리 로그에 그대로 적는다.
+        """
+        if self._pending_queue:
+            return
+        levels, self._run_levels = self._run_levels, []
+        issue_count = sum(level != "ok" for level in levels)
+        if not issue_count:
+            self.log_manager.append_log("ok", "수집 완료")
+        elif len(levels) == 1:
+            # 1건이 실패로 끝났으면 실패 로그가 이미 마지막 결과이므로 반복하지 않는다
+            if levels[0] == "warn":
+                self.log_manager.append_log("warn", f"수집 완료 — 확인 필요: {', '.join(problems or [])}")
+        elif all(level == "err" for level in levels):
+            self.log_manager.append_log("err", f"수집 실패 — 작업 {len(levels)}건 모두 실패")
+        else:
+            self.log_manager.append_log(
+                "warn", f"수집 완료 — 작업 {len(levels)}건 중 {issue_count}건 확인 필요")
+
+    def _log_interrupted(self, summary: dict) -> None:
+        self._run_levels.clear()
+        # 중지하면 화면 표를 먼저 비우므로 표의 행 수가 아니라 워커가 센 응답 수를 쓴다
+        self.log_manager.append_log(
+            "warn",
+            f"수집 중지됨 — 응답 {summary.get('total', 0)}건 수집 후 중지 (소요: {summary['elapsed']}s)"
+        )
+
+    def _log_aborted(self, summary: dict) -> None:
+        reason = summary.get("abort_reason") or "원인 미상"
+        total  = summary.get("total", 0)
+        result = f"응답 {total}건 수집 후 종료" if total else "처리 결과 없이 종료"
+        self.log_manager.append_log(
+            "err", f"수집 실행 실패 — {reason} ({result}, 소요: {summary.get('elapsed', 0)}s)")
+
+    def _finish_collected(self, task: dict, summary: dict, monitor_page, *,
+                          use_fixed_rules: bool, silent: bool, open_save_path: bool = True) -> tuple:
+        """응답을 받은 수집의 뒷처리(요청 결과 판정 → 자동 정제·저장)를 하고 결과를 판정한다.
+
+        Returns:
+            (플래그, 문제 이름 목록). 남은 데이터가 없으면 "err", 문제가 있으면 "warn", 없으면 "ok".
+        """
+        if not monitor_page._collected_data:
+            self.log_manager.append_log(
+                "err",
+                f"수집 실패 — 수집 데이터 없음, 정제·저장 건너뜀 (응답 {summary['total']}건 · 오류 {summary.get('errors', 0)}건)"
+            )
+            return "err", ["수집 데이터 없음"]
+
+        problems = []
+        errors   = summary.get("errors", 0)
+        warnings = summary.get("extract_warnings", 0)
+        missing  = max(0, summary.get("url_count", 0) - summary["total"])
+        if errors or warnings or missing:
+            problems.append("요청 문제")
+            self.log_manager.append_log(
+                "warn",
+                f"요청 결과 — 성공 {summary['total'] - errors - warnings} · 오류 {errors} · "
+                f"미응답 {missing} · 추출 경고 {warnings}"
+            )
+        if summary.get("notices"):
+            problems.append("수집 중 경고")
+
+        problems += self._run_auto_save(
+            task, monitor_page, use_fixed_rules=use_fixed_rules, silent=silent,
+            open_save_path=open_save_path,
+        )
+        return ("warn" if problems else "ok"), problems
+
+    def _run_auto_save(self, task: dict, monitor_page, *, use_fixed_rules: bool,
+                       silent: bool, open_save_path: bool) -> list:
+        """자동 저장이 켜져 있으면 (필요 시 정제 후) 저장하고, 생긴 문제 이름 목록을 반환한다.
+
+        use_fixed_rules: True면 화면 체크박스가 아닌 스케줄별 정제 규칙(없으면 SCHEDULED_REFINE_RULES)을 쓴다.
+        silent: 모달이 금지된 실행이면 True — 저장 대상이 겹쳐도 확인창 없이 task의 extract 설정
+            (schedule_save_type, 없으면 새로 만들기)으로 저장한다. task["extract"]는 제출 시점
+            값이라 화면 설정이 나중에 바뀌어도 영향받지 않는다.
+        """
+        extract_cfg = task.get("extract", {})
+        if not extract_cfg.get("auto_save"):
+            return []
+        problems = []
+        try:
+            source = extract_cfg.get("auto_save_source", "raw")
+            if source == "refined":
+                overrides = {
+                    "rules_override": extract_cfg.get("refine_rules", SCHEDULED_REFINE_RULES),
+                    "fill_value_override": extract_cfg.get("fill_null_value", ""),
+                } if use_fixed_rules else {}
+                refine_level = monitor_page._run_refine(skip_ui_update=True, **overrides)
+                if refine_level == "err":
+                    self.log_manager.append_log("warn", "자동 저장 건너뜀 — 정제 실패로 저장할 데이터 없음")
+                    return ["정제 실패", "저장 안 함"]
+                if not monitor_page._refined_data:
+                    self.log_manager.append_log("warn", "자동 저장 건너뜀 — 정제 결과 0행")
+                    return ["정제 결과 0행", "저장 안 함"]
+                if refine_level != "ok":
+                    problems.append("정제 부분 완료")
+            save_level = monitor_page._extract_result_table(
+                source=source,
+                silent=silent,
+                extract_override=extract_cfg if silent else None,
+                open_save_path=open_save_path,
+                notify_empty=False,
+            )
+            if save_level == "err":
+                problems.append("저장 실패")
+            elif save_level == "warn":
+                problems.append("저장 문제")
+        except Exception as e:
+            logger.error("[main_window] 자동 저장 실패: %s", e)
+            self.log_manager.append_log("err", "자동 저장 실패 — 결과 파일/DB 미생성 가능")
+            problems.append("저장 실패")
+        return problems
 
     def _launch_worker(self, cfg: dict, job_name="실행"):
         self._log_task_defined(cfg)
@@ -142,17 +269,23 @@ class MainWindowTriggersSingle:
         self._batch_start_cancelled = True
 
         if self._worker and self._worker.isRunning():
+            self.log_manager.append_log("info", "수집 중지 요청 — 진행 중인 수집을 정리하는 중")
             self._worker.stop()
+        else:
+            self._run_levels.clear()
+            self.log_manager.append_log("warn", "수집 시작 전 취소 — 수집 대기 상태로 초기화")
 
         store.clear_rows()
 
         # 수동 중지 시 대기 큐도 함께 비워 후속 스케줄이 자동 실행되지 않도록 함
         if self._pending_queue:
             cleared = len(self._pending_queue)
+            for queued_task in self._pending_queue:
+                self._rearm_stopped_schedule(queued_task)
             self._pending_queue.clear()
             self.log_manager.append_log(
                 "warn",
-                f"수동 중지 — 대기 중인 스케줄 {cleared}건 취소됨"
+                f"수동 중지 — 대기 중인 작업 {cleared}건 취소됨"
             )
         self.dashboard.set_running(False)
 
@@ -168,12 +301,8 @@ class MainWindowTriggersSingle:
         self.dashboard.set_running(False)
 
         if summary.get("interrupted"):
-            row_count = self.monitor_page.result_table.rowCount()
-            self.log_manager.append_log(
-                "warn",
-                f"수집 중단 (Collection Interrupted) — {row_count}건 수집 후 중지 "
-                f"(소요: {summary['elapsed']}s)"
-            )
+            self._log_interrupted(summary)
+            self._rearm_stopped_schedule(task)
             self.dashboard._update_step_ui(0)
             # 중단은 _stop_crawl()에서 큐를 이미 비웠으므로 큐 소비 불필요
             return
@@ -187,10 +316,7 @@ class MainWindowTriggersSingle:
             # 스케줄 재무장·대기 큐 소비는 계속 진행해야 한다(그렇지 않으면 스케줄이
             # 영구 정지하고 배치 잔여 작업이 큐에 남아 나중에 엉뚱한 시점에 실행된다).
             elapsed = summary.get("elapsed", 0)
-            self.log_manager.append_log(
-                "err",
-                f"수집 실행 실패 — 처리 결과 없이 종료 (소요: {elapsed}s)"
-            )
+            self._log_aborted(summary)
             self.dashboard._update_step_ui(0)
             if is_unattended:
                 self.tray_manager.show_message(
@@ -206,6 +332,7 @@ class MainWindowTriggersSingle:
                 )
             else:
                 _show_aborted_dialog(self, summary.get("abort_reason", ""), elapsed)
+            self._run_levels.append("err")
             self._mark_schedule_done(task, total=summary.get("total", 0))
             self._log_collection_done()
             self._consume_pending_queue()
@@ -217,7 +344,7 @@ class MainWindowTriggersSingle:
             elapsed   = summary.get("elapsed", 0)
             self.log_manager.append_log(
                 "err",
-                f"크롤링 완료 — 수집 데이터 없음 "
+                f"수집 실패 — 응답 없음 "
                 f"(생성 URL {url_count}개 · URL 불일치 skip {skipped}건 · 소요 {elapsed}s)"
             )
             self.dashboard._update_step_ui(0)
@@ -241,6 +368,7 @@ class MainWindowTriggersSingle:
                     self.monitor_page.tab_widget.setCurrentIndex(0)
             # 0건이어도 스케줄은 재무장해야 함 — 그렇지 않으면 다음 회차가
             # 영영 예약되지 않고 스케줄이 조용히 멈춘다.
+            self._run_levels.append("err")
             self._mark_schedule_done(task, total=0)
             # 결과 없어도 대기 큐 소비는 계속 진행
             self._log_collection_done()
@@ -254,33 +382,11 @@ class MainWindowTriggersSingle:
         # 정제 규칙 강제 적용 여부는 모달 판정과 무관한 별개 축이므로 is_unattended를
         # 재사용하지 않는다(단일 레이아웃은 job이 이 둘뿐이라 현재는 값이 같지만, 개념을
         # 명확히 분리해 둔다).
-        use_fixed_refine_rules = task.get("job") == "스케줄 실행"
-        try:
-            extract_cfg = task.get("extract", {})
-            if extract_cfg.get("auto_save"):
-                auto_save_source = extract_cfg.get("auto_save_source", "raw")
-                if auto_save_source == "refined" and use_fixed_refine_rules:
-                    # 무인 실행 — 화면 체크박스 상태가 아닌 스케줄별 설정(없으면
-                    # SCHEDULED_REFINE_RULES 폴백, §"새 스케줄 등록"의 "⚙ 정제
-                    # 규칙 설정" 참고)을 적용, 결과 테이블/탭 전환 등 화면 갱신도 건너뜀
-                    sched_refine_rules = extract_cfg.get("refine_rules", SCHEDULED_REFINE_RULES)
-                    sched_fill_value   = extract_cfg.get("fill_null_value", "")
-                    self.monitor_page._run_refine(
-                        rules_override=sched_refine_rules, skip_ui_update=True,
-                        fill_value_override=sched_fill_value,
-                    )
-                # 무인(스케줄) 실행일 때만 스케줄 자신의 extract 설정(저장 위치/DB
-                # 접속정보/저장 방식)을 강제 주입한다. 수동 실행은 override 없이
-                # 넘겨 기존과 동일하게 self.output_info["extract"]를 그대로 쓴다.
-                self.monitor_page._extract_result_table(
-                    source=auto_save_source,
-                    silent=is_unattended,
-                    extract_override=extract_cfg if is_unattended else None,
-                    notify_empty=False,
-                )
-        except Exception as e:
-            logger.error("[main_window] 자동 저장 실패: %s", e)
-            self.log_manager.append_log("err", "자동 저장 실패 — 결과 파일/DB 미생성 가능")
+        level, problems = self._finish_collected(
+            task, summary, self.monitor_page,
+            use_fixed_rules=task.get("job") == "스케줄 실행", silent=is_unattended,
+        )
+        self._run_levels.append(level)
 
         self.dashboard._update_step_ui(0)
 
@@ -290,7 +396,7 @@ class MainWindowTriggersSingle:
             self._activate_nav_page(NAV_REFINE)
             self.monitor_page.tab_widget.setCurrentIndex(0)
 
-        self._log_collection_done()
+        self._log_collection_done(problems)
         self._consume_pending_queue()
 
     def closeEvent(self, event):
@@ -477,14 +583,20 @@ class MainWindowTriggersMulti(MainWindowTriggersSingle):
             return
         index, total = batch_meta.get("index", 0), batch_meta.get("total", 1)
         if index == 0 or self._batch_outcome_counts is None:
-            self._batch_outcome_counts = {"success": 0, "empty": 0, "aborted": 0}
+            self._batch_outcome_counts = {"success": 0, "warned": 0, "empty": 0, "aborted": 0}
         self._batch_outcome_counts[outcome] = self._batch_outcome_counts.get(outcome, 0) + 1
         if index == total - 1:
             c = self._batch_outcome_counts
+            if c["success"] == total:
+                level = "ok"
+            elif c["success"] or c["warned"]:
+                level = "warn"
+            else:
+                level = "err"
             self.log_manager.append_log(
-                "info",
-                f"[{task.get('job')}] 배치 완료 — 총 {total}건 중 성공 {c['success']}건 · "
-                f"0건 {c['empty']}건 · 실패 {c['aborted']}건"
+                level,
+                f"[{task.get('job')}] 순차 실행 종료 — 총 {total}건 중 성공 {c['success']}건 · "
+                f"경고 {c['warned']}건 · 0건 {c['empty']}건 · 실패 {c['aborted']}건"
             )
             self._batch_outcome_counts = None
 
@@ -503,12 +615,8 @@ class MainWindowTriggersMulti(MainWindowTriggersSingle):
         self._broadcast_blueprint_status(seq_no, "done")
 
         if summary.get("interrupted"):
-            row_count = mon.result_table.rowCount()
-            self.log_manager.append_log(
-                "warn",
-                f"수집 중단 (Collection Interrupted) — {row_count}건 수집 후 중지 "
-                f"(소요: {summary['elapsed']}s)"
-            )
+            self._log_interrupted(summary)
+            self._rearm_stopped_schedule(task)
             dash._update_step_ui(0)
             self._broadcast_blueprint_status(seq_no, "idle")
             # 중단은 _stop_crawl()에서 큐를 이미 비웠으므로 큐 소비 불필요
@@ -528,10 +636,7 @@ class MainWindowTriggersMulti(MainWindowTriggersSingle):
             # 사용자 중단이 아니라 Scrapy 실행 자체가 실패한 경우 — 0건 분기와 동일하게
             # 스케줄 재무장·대기 큐 소비는 계속 진행해야 한다.
             elapsed = summary.get("elapsed", 0)
-            self.log_manager.append_log(
-                "err",
-                f"수집 실행 실패 — 처리 결과 없이 종료 (소요: {elapsed}s)"
-            )
+            self._log_aborted(summary)
             dash._update_step_ui(0)
             self._broadcast_blueprint_status(seq_no, "failed")
             if is_unattended:
@@ -550,6 +655,7 @@ class MainWindowTriggersMulti(MainWindowTriggersSingle):
             else:
                 _show_aborted_dialog(self, summary.get("abort_reason", ""), elapsed)
             self._record_batch_outcome(task, "aborted")
+            self._run_levels.append("err")
             self._mark_schedule_done(task, total=summary.get("total", 0))
             self._log_collection_done()
             self._consume_pending_queue()
@@ -561,7 +667,7 @@ class MainWindowTriggersMulti(MainWindowTriggersSingle):
             elapsed   = summary.get("elapsed", 0)
             self.log_manager.append_log(
                 "err",
-                f"크롤링 완료 — 수집 데이터 없음 "
+                f"수집 실패 — 응답 없음 "
                 f"(생성 URL {url_count}개 · URL 불일치 skip {skipped}건 · 소요 {elapsed}s)"
             )
             dash._update_step_ui(0)
@@ -584,6 +690,7 @@ class MainWindowTriggersMulti(MainWindowTriggersSingle):
                     self._show_monitor_for(seq_no)
             # 0건이어도 스케줄 재무장·대기 큐 소비는 계속 진행 (단일과 동일)
             self._record_batch_outcome(task, "empty")
+            self._run_levels.append("err")
             self._mark_schedule_done(task, total=0)
             self._log_collection_done()
             self._consume_pending_queue()
@@ -593,35 +700,18 @@ class MainWindowTriggersMulti(MainWindowTriggersSingle):
         mon.preprocess(task)
         self.stats_page.reload()
 
-        try:
-            extract_cfg = task.get("extract", {})
-            if extract_cfg.get("auto_save"):
-                auto_save_source = extract_cfg.get("auto_save_source", "raw")
-                if auto_save_source == "refined" and use_fixed_refine_rules:
-                    sched_refine_rules = extract_cfg.get("refine_rules", SCHEDULED_REFINE_RULES)
-                    sched_fill_value   = extract_cfg.get("fill_null_value", "")
-                    mon._run_refine(
-                        rules_override=sched_refine_rules, skip_ui_update=True,
-                        fill_value_override=sched_fill_value,
-                    )
-                # 모달 허용이 아닌 실행(스케줄·전체 수집·N건 선택 수집)은 저장 대상
-                # 충돌 시 확인 모달 대신 extract_override로 결정론적 저장(schedule_save_type
-                # 없으면 "new" 기본값)을 태운다 — task["extract"]는 제출 시점 스냅샷
-                # (deepcopy)이므로 화면 설정이 나중에 바뀌어도 영향받지 않는다.
-                mon._extract_result_table(
-                    source=auto_save_source,
-                    silent=is_unattended,
-                    extract_override=extract_cfg if is_unattended else None,
-                    open_save_path=task.get("job") != SELECT_JOB,
-                    notify_empty=False,
-                )
-        except Exception as e:
-            logger.error("[main_window] 자동 저장 실패: %s", e)
-            self.log_manager.append_log("err", "자동 저장 실패 — 결과 파일/DB 미생성 가능")
+        level, problems = self._finish_collected(
+            task, summary, mon,
+            use_fixed_rules=use_fixed_refine_rules, silent=is_unattended,
+            open_save_path=task.get("job") != SELECT_JOB,
+        )
+        self._run_levels.append(level)
+        if level == "err":
+            self._broadcast_blueprint_status(seq_no, "failed")
 
         dash._update_step_ui(0)
 
-        self._record_batch_outcome(task, "success")
+        self._record_batch_outcome(task, {"ok": "success", "warn": "warned", "err": "empty"}[level])
         self._mark_schedule_done(task, total=summary.get("total", 0))
 
         # 수동 실행·선택 수집: 완료되는 즉시 모니터링 화면으로. 전체 수집: 마지막
@@ -634,7 +724,7 @@ class MainWindowTriggersMulti(MainWindowTriggersSingle):
             # 수집 대상의 정제 화면에서 시작한다.
             self._show_monitor_for(BlueprintStorage().list_seq_nos()[0])
 
-        self._log_collection_done()
+        self._log_collection_done(problems)
         self._consume_pending_queue()
 
     def _show_monitor_for(self, seq_no) -> None:

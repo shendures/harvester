@@ -9,6 +9,7 @@ from harvest.core import conf
 from http import HTTPStatus
 
 from harvest.crawler.scraper.items import DonasItem, DonasItemLoader
+from harvest.crawler.scraper.exceptions import RequeuedRequest
 from scrapy.selector import Selector
 
 from selenium import webdriver
@@ -28,6 +29,16 @@ logger = logging.getLogger(__name__)
 # 개별 WebDriver 명령(페이지 로드 포함)의 최대 대기 시간 — 기본값은 사실상 무제한이라
 # 사이트 응답이 느리거나 멈추면 perform_login()/parse()가 영영 리턴하지 않게 됨.
 SELENIUM_COMMAND_TIMEOUT_SECONDS = 30
+
+# 자식 프로세스가 요청을 시작하지 못했음을 부모(worker.py)에 알리는 줄의 머리말
+NOT_STARTED_PREFIX = "EXECUTOR_STATUS: NOT_STARTED"
+
+
+def report_not_started(reason: str) -> None:
+    """요청을 시작하지 못한 이유를 부모 프로세스에 보고한다."""
+    print(f"{NOT_STARTED_PREFIX} {reason}")
+
+
 
 def get_login_failure_phrases():
     """로그인 실패 시 사이트에서 흔히 쓰는 문구(사이트 무관 공통 판별용, 소문자 비교)"""
@@ -125,6 +136,10 @@ def handle_request_failure(failure):
     errback — worker.py가 다른 응답과 동일하게 집계하도록 RESULT_INFO를 직접 보고한다.
     실제 Response가 없어 get_response_status()/DonasItemLoader(selector 필요)를 쓸 수
     없으므로 Request/Failure에서 복원 가능한 필드만으로 최소 resp_info를 직접 구성한다."""
+    # 다시 예약된 요청은 결과가 나중에 온다 — 여기서 보고하면 워커가 그 응답을 중복으로 버린다
+    if failure.check(RequeuedRequest):
+        return
+
     request = failure.request
     reason = failure.getErrorMessage() or type(failure.value).__name__
     logger.warning("[handle_request_failure] 요청 실패: %s | %s", request.url, reason)
@@ -273,20 +288,24 @@ def perform_login(driver, login_info: dict, seq_no: str) -> bool:
     login_fn = conf.CustomModuleStorage().load_login(seq_no)
     if login_fn is None:
         logger.error("[perform_login] login/%s.py에 login()이 정의되어 있지 않습니다.", seq_no)
-        print("EXECUTOR_LOG:err:로그인 실패 — 수집 시작 불가 (원인: login 함수 미정의)")
+        report_not_started("로그인 실패 (원인: login 함수 미정의)")
         return False
 
     pre_login_url = driver.current_url
     pre_login_cookie_names = {c["name"] for c in driver.get_cookies()}
     try:
         login_fn(driver, login_info)
-        return check_login_success(driver, login_info, pre_login_url, pre_login_cookie_names)
+        succeeded = check_login_success(driver, login_info, pre_login_url, pre_login_cookie_names)
     except Exception as e:
         # SELENIUM_COMMAND_TIMEOUT_SECONDS 초과(응답 지연·행) 등으로 로그인
         # 처리 중 예외가 나면, 이후 수집 자체를 시작하지 않도록 실패로 처리.
         logger.error("[perform_login] 로그인 처리 중 오류 발생(seq_no=%s): %s", seq_no, e)
-        print(f"EXECUTOR_LOG:err:로그인 처리 오류 — 수집 시작 불가: {e}")
+        report_not_started(f"로그인 처리 오류: {e}")
         return False
+
+    if not succeeded:
+        report_not_started("로그인 실패 (원인: 로그인 성공을 확인하지 못함)")
+    return succeeded
 
 
 def perform_logout(seq_no: str) -> None:

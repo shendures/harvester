@@ -15,13 +15,17 @@ DB 연결 / 검증 / 읽기 / 저장 유틸리티
                             패스워드 URL 인코딩 전 함수 적용
 - _build_sql_url          : 패스워드 특수문자 인코딩을 한 곳에서 처리하는
                             내부 헬퍼 신설 (중복 제거)
+- DBConnectionError       : 연결 문제로 작업을 중단했음을 알리는 예외. 재시도하지 않고
+                            즉시 중단하며, 덮어쓰기는 한 트랜잭션(MongoDB는 임시 컬렉션 교체)으로 처리
 """
 
 import logging
 import urllib.parse
+import uuid
 
 from pymongo import MongoClient
 from pymongo.errors import ConnectionFailure, OperationFailure
+from sqlalchemy.exc import DBAPIError, InterfaceError, OperationalError
 from sqlalchemy import (
     create_engine, MetaData, Table, Column, inspect,
     Integer, Float, Text, BigInteger, text,
@@ -29,6 +33,36 @@ from sqlalchemy import (
 from harvest.config.env import config
 
 logger = logging.getLogger(__name__)
+
+# 접속 대기 시간 — 끊긴 DB에서 저장·확인이 오래 매달리지 않게 한다
+DB_CONNECT_TIMEOUT_SECONDS = 3
+
+# pymysql 연결 오류 코드: 서버에 못 닿음(2002·2003), 서버 사라짐(2006), 연결 끊김(2013), 연결 종료(2055)
+_MYSQL_CONNECTION_ERROR_CODES = frozenset({2002, 2003, 2006, 2013, 2055})
+# PostgreSQL SQLSTATE: 08 = 연결 예외, 57P01~57P03 = 관리자 종료·충돌 종료·연결 불가
+_PG_CONNECTION_SQLSTATES = ("08", "57P01", "57P02", "57P03")
+
+
+class DBConnectionError(RuntimeError):
+    """DB 연결 문제(끊김·접속 실패)로 작업을 중단했음을 나타낸다. 재시도하지 않는다."""
+
+
+def _is_connection_error(exc: Exception) -> bool:
+    """예외가 연결 문제(끊김·접속 실패)인지 판별한다. 제약 위반·권한·문법 오류는 해당하지 않는다."""
+    if isinstance(exc, ConnectionFailure):
+        return True
+    if not isinstance(exc, DBAPIError):
+        return False
+    if exc.connection_invalidated:
+        return True
+    orig_args = getattr(exc.orig, "args", None)
+    if orig_args and isinstance(orig_args[0], int):          # pymysql: 오류 코드가 첫 인자
+        return orig_args[0] in _MYSQL_CONNECTION_ERROR_CODES
+    pg_code = getattr(exc.orig, "pgcode", None)
+    if pg_code is not None:                                   # psycopg2: SQL 오류는 SQLSTATE가 있다
+        return pg_code.startswith(_PG_CONNECTION_SQLSTATES)
+    return isinstance(exc, (OperationalError, InterfaceError))   # 코드 없는 오류는 연결 단계 실패만 해당
+
 
 
 # ══════════════════════════════════════════════════════
@@ -92,7 +126,11 @@ def _write_sql_table(db_info: dict, data: list[dict], mode: str,
     """
     engine = None
     try:
-        engine = create_engine(_build_sql_url(db_info), connect_args=connect_args, pool_pre_ping=True)
+        engine = create_engine(
+            _build_sql_url(db_info),
+            connect_args={**connect_args, "connect_timeout": DB_CONNECT_TIMEOUT_SECONDS},
+            pool_pre_ping=True,
+        )
 
         sample  = data[0]
         columns = [Column(k, _infer_col_type(v)) for k, v in sample.items()]
@@ -101,19 +139,36 @@ def _write_sql_table(db_info: dict, data: list[dict], mode: str,
         table_kwargs  = {"schema": schema} if schema else {}
         dynamic_table = Table(db_info["save_data_nm"], metadata, *columns, **table_kwargs)
 
-        if mode == "overwrite":
-            dynamic_table.drop(engine, checkfirst=True)
-
-        metadata.create_all(engine)
-
+        # 삭제·생성·입력을 한 트랜잭션으로 묶어, 중간에 연결이 끊기면 기존 테이블이 남게 한다
+        # (MySQL은 DDL이 자동 확정돼 완전히 되돌리지 못한다)
         with engine.begin() as conn:
+            if mode == "overwrite":
+                dynamic_table.drop(conn, checkfirst=True)
+            metadata.create_all(conn)
             conn.execute(dynamic_table.insert(), data)
 
     except Exception as e:
+        if _is_connection_error(e):
+            raise DBConnectionError(f"{error_label} DB 연결 오류로 저장을 중단했습니다: {e}") from e
         raise RuntimeError(f"{error_label} DB 저장 중 오류 발생: {e}") from e
     finally:
         if engine is not None:
             engine.dispose()
+
+
+def _replace_mongo_collection(database, name: str, data: list[dict]) -> None:
+    """임시 컬렉션에 먼저 쓴 뒤 이름을 바꿔 교체한다 — 쓰는 도중 실패해도 기존 컬렉션이 남는다."""
+    temp_name = f"{name}__saving_{uuid.uuid4().hex[:8]}"
+    temp      = database.get_collection(temp_name)
+    try:
+        temp.insert_many(data)
+        temp.rename(name, dropTarget=True)
+    except Exception:
+        try:
+            database.drop_collection(temp_name)
+        except Exception as cleanup_error:   # 연결이 끊긴 상태면 정리도 실패한다 — 원래 오류가 더 중요하다
+            logger.warning("[_replace_mongo_collection] 임시 컬렉션 정리 실패 (%s): %s", temp_name, cleanup_error)
+        raise
 
 
 def _infer_col_type(value):
@@ -177,7 +232,7 @@ def _check_db_connect_info(db_info: dict) -> tuple[bool, str]:
             uri    = _build_mongo_uri(db_info)
             client = None
             try:
-                client = MongoClient(uri, serverSelectionTimeoutMS=3000)
+                client = MongoClient(uri, serverSelectionTimeoutMS=DB_CONNECT_TIMEOUT_SECONDS * 1000)
                 client.admin.command("ping")
                 db_list = client.list_database_names()
                 if db_info["database"] in db_list:
@@ -190,7 +245,7 @@ def _check_db_connect_info(db_info: dict) -> tuple[bool, str]:
         # ── 2. PostgreSQL / MySQL ─────────────────────────
         else:
             tmp_url = _build_sql_url(db_info)
-            connect_args = {"connect_timeout": 3}
+            connect_args = {"connect_timeout": DB_CONNECT_TIMEOUT_SECONDS}
             schema = db_info.get("schema", "").strip()
             if db_env == "PostgreSQL" and schema:
                 connect_args["options"] = f'-csearch_path={schema}'
@@ -255,7 +310,11 @@ def _check_db_table_exists(db_info: dict) -> bool:
     지정한 테이블(컬렉션)이 DB에 존재하는지 확인합니다.
 
     Returns:
-        bool: 존재하면 True, 없거나 연결 실패 시 False
+        bool: 존재하면 True, 없으면 False
+
+    Raises:
+        DBConnectionError: 연결 문제로 존재 여부를 확인하지 못했을 때 — "없음"으로 오인해
+            저장을 이어가면 기존 테이블을 덮어쓸 수 있으므로 호출 측이 중단해야 한다.
     """
     db_env = db_info.get("db_env", "")
 
@@ -265,7 +324,7 @@ def _check_db_table_exists(db_info: dict) -> bool:
             uri    = _build_mongo_uri(db_info)
             client = None
             try:
-                client = MongoClient(uri, serverSelectionTimeoutMS=3000)
+                client = MongoClient(uri, serverSelectionTimeoutMS=DB_CONNECT_TIMEOUT_SECONDS * 1000)
                 collections = client[db_info["database"]].list_collection_names()
                 return db_info["save_data_nm"] in collections
             finally:
@@ -278,7 +337,10 @@ def _check_db_table_exists(db_info: dict) -> bool:
             tmp_url    = _build_sql_url(db_info)
             tmp_engine = None
             try:
-                tmp_engine = create_engine(tmp_url, pool_pre_ping=True)
+                tmp_engine = create_engine(
+                    tmp_url, pool_pre_ping=True,
+                    connect_args={"connect_timeout": DB_CONNECT_TIMEOUT_SECONDS},
+                )
                 schema = db_info.get("schema") if db_env == "PostgreSQL" else None
                 return inspect(tmp_engine).has_table(db_info["save_data_nm"], schema=schema)
             finally:
@@ -288,6 +350,8 @@ def _check_db_table_exists(db_info: dict) -> bool:
 
     except Exception as e:
         logger.error("[_check_db_table_exists] 테이블 존재 확인 실패 (%s): %s", db_env, e)
+        if _is_connection_error(e):
+            raise DBConnectionError(f"{db_env} DB 연결 오류로 테이블 존재를 확인하지 못했습니다: {e}") from e
         return False
 
 
@@ -363,15 +427,19 @@ def save_db(db_info: dict, data: list[dict], mode: str = "append") -> None:
     if db_env == "MongoDB":
         client = None
         try:
-            client    = MongoClient(_build_mongo_uri(db_info))
+            client    = MongoClient(
+                _build_mongo_uri(db_info), serverSelectionTimeoutMS=DB_CONNECT_TIMEOUT_SECONDS * 1000)
             connector = client.get_database(db_info["database"])
+            name      = db_info["save_data_nm"]
 
             if mode == "overwrite":
-                connector.drop_collection(db_info["save_data_nm"])
-
-            connector.get_collection(db_info["save_data_nm"]).insert_many(data)
+                _replace_mongo_collection(connector, name, data)
+            else:
+                connector.get_collection(name).insert_many(data)
 
         except Exception as e:
+            if _is_connection_error(e):
+                raise DBConnectionError(f"MongoDB DB 연결 오류로 저장을 중단했습니다: {e}") from e
             raise RuntimeError(f"MongoDB DB 저장 중 오류 발생: {e}") from e
         finally:
             # finally에서 항상 close()해 커넥션 누수를 방지합니다.

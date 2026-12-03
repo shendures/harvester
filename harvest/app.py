@@ -120,7 +120,7 @@ def main():
     win = create_main_window()
 
     # 창 생성 이전에 conf.py에서 쌓인 경고/오류를 로그 뷰어로 한꺼번에 전달한다.
-    conf.set_error_reporter(win.log_manager.append_log)
+    conf.set_error_reporter(win.log_manager.report.emit)
     instance_server.newConnection.connect(win.tray_manager.restore_window)
 
     win.show()

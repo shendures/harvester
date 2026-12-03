@@ -7,8 +7,8 @@
 > 표 안의 파일 경로·문서명은 작성 시점의 기록이므로 보존합니다(최상위 `conf.py`·`layout/`·`trigger/`·`scraper/` 등은 이후 `harvest/` 패키지로 옮겨졌고, 이전 경로 대응은 [MODULE_SPEC.md](MODULE_SPEC.md) 참고). 2026-09-28 정리 전 커밋 메시지의 이슈 번호는 현재 번호와 다를 수 있습니다.
 
 - **최초 감사 일자**: 2026-07-03 ~ 2026-07-04
-- **최신 갱신**: 2026-12-02
-- **현황**: 해결 16건 · 미해결 3건 · 보류 1건
+- **최신 갱신**: 2026-12-03
+- **현황**: 해결 21건 · 미해결 5건 · 보류 1건
 
 > **작성 규칙**: 해결된 이슈(✅)는 §1 표(`# | 이슈 | 위치 | 원인 | 해결 | PR/커밋`)에 한 행으로 추가합니다.
 > 미해결(❌)·보류(⏸) 이슈는 표에 넣지 않고 §2에 `### 항목명 — 상태 (날짜)` 헤딩과 `위치/상세/사유·필요 조치` 불릿 리스트로 작성합니다 — 표 셀에는 진행 중인 원인 분석·대안 검토 같은 긴 서술이 담기지 않기 때문입니다.
@@ -16,7 +16,7 @@
 
 ---
 
-## 1. 해결된 이슈 (16건)
+## 1. 해결된 이슈 (21건)
 
 | # | 이슈 | 위치 | 원인 | 해결 | PR/커밋 |
 |---|---|---|---|---|---|
@@ -36,10 +36,27 @@
 | ㉘ | `build-installer.ps1`의 ISCC.exe 탐색 경로에 사용자별 설치 위치 누락(이후 `build-installer.ps1` 자체가 제거됨) | `build-installer.ps1:33-36` | winget으로 Inno Setup을 설치(관리자 권한 없이 실행하면 기본이 사용자별 설치)하니 `%LOCALAPPDATA%\Programs\Inno Setup 6\ISCC.exe`에 설치됐는데, 탐색 후보 목록은 시스템 전체 설치 경로(`Program Files`/`Program Files (x86)`)만 확인 — 사용자별 설치 시 항상 "찾을 수 없음"으로 실패 | 탐색 후보 목록에 `$Env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe`를 추가 | `e78e281` (Windows 실 빌드로 확인) |
 | ㉛ | 실행 실패가 사용자 중단으로 처리돼 스케줄 영구 정지·대기 큐 잔류 | `harvest/crawler/worker.py`, `harvest/gui/trigger/main_window.py` `_on_finished()` | `interrupted` 플래그가 사용자 중지와 스파이더 실행 실패(`EXECUTOR_STATUS: FAILED`)를 겸했다. 실패가 중지와 같은 분기로 들어가 남은 결과가 폐기되고, `_on_finished()`가 스케줄 재무장(`_mark_schedule_done`)과 대기 큐 소비(`_consume_pending_queue`)를 건너뛰어 스케줄은 "실행 중"으로 고착, 배치 잔여 작업은 큐에 남아 엉뚱한 시점에 실행 | `summary`에 `aborted`/`abort_reason`을 `interrupted`와 배타적으로 분리하고, `_on_finished()`의 조기 return은 사용자 중지에만 적용. aborted도 스케줄 재무장과 큐 소비는 계속 진행 | PR #151 |
 | ㉜ | 선택 수집 N건 순차 실행 중 저장 충돌 모달이 다음 순번을 차단 | `harvest/gui/trigger/main_window.py`, `harvest/gui/trigger/monitor.py` `_extract_result_table()` | 선택 수집은 무인으로 분류되지 않아 저장 방식을 사전 확정하지 않았다. JSON 덮어쓰기·DB 테이블 처리 확인 모달이 1번째 건에서 뜨면 `_on_finished()` 끝의 `_consume_pending_queue()`가 실행되지 않아 사용자가 닫을 때까지 나머지가 시작되지 않음 | 모달 허용 판정을 job 이름이 아닌 `task`의 속성으로 통일(`_modal_allowed()`: `task_nm` 없음 + `batch_meta.total<=1`). 허용되지 않는 실행은 저장 방식을 사전 확정(기본값 새로 저장)해 확인창 없이 저장 | PR #151 |
+| ㉟ | DB 연결이 끊겨도 "테이블 없음"으로 판단해 저장을 이어가 "새로 만들기"·덮어쓰기가 기존 테이블을 덮어쓰거나 지울 수 있음 | `harvest/core/db_conn.py:_check_db_table_exists()`·`_write_sql_table()`, `harvest/gui/trigger/monitor.py:_extract_result_table()` | 존재 확인이 연결 실패와 "없음"을 모두 `False`로 돌려줬다. 덮어쓰기는 삭제·생성·입력이 따로 실행돼 삭제 직후 끊기면 기존 테이블만 사라졌다 | 연결 오류를 `DBConnectionError`로 구분해 재시도 없이 즉시 중단(존재 확인 포함). SQL 덮어쓰기는 한 트랜잭션, MongoDB는 임시 컬렉션 교체로 바꿈. 접속 대기는 3초. MySQL은 DDL이 자동 확정돼 덮어쓰기 중 끊김을 완전히 되돌리지 못함 | - |
+| ㊱ | 스케줄이 시작한 수집을 중지하면 반복 스케줄의 다음 실행이 예약되지 않음 | `harvest/gui/trigger/main_window.py:_on_finished()`의 `interrupted` 분기, `_stop_crawl()` | 중단 분기가 스케줄 종료 처리 없이 `return`했고, `_stop_crawl()`이 대기 큐를 비워 큐에 있던 스케줄 작업도 시작 못 한 채 사라졌다. 다음 실행 시각이 과거로 남고 타이머가 걸리지 않아 앱을 다시 켤 때까지 멈췄다 | 두 경로 모두 `_rearm_stopped_schedule()`로 `mark_done(total=None)`을 호출해 다음 실행을 예약(1회 스케줄은 삭제, 부분 수집량은 기록하지 않음). `mark_done()`이 다음 실행 시각을 반환하게 해 로그에 남긴다. 대기 큐 소비는 그대로 건너뜀 | - |
+| ㊲ | 통계 저장 실패 로그가 작업 스레드에서 화면을 직접 건드림 | `harvest/app.py`, `harvest/gui/trigger/log_viewer.py` | `conf._report()`에 주입한 `append_log`가 일반 함수 호출이라, 수집 스레드의 `save_stats_history()`가 실패하면 그 스레드에서 로그 창 위젯을 수정했다 | `LogViewerDialog.report` 시그널의 `emit`을 주입해 메인 스레드에서 기록. 저장 실패를 일으켜 전후 실행 스레드를 확인(수정 전에도 경고·강제 종료는 관찰되지 않음) | - |
+| ㊳ | 프록시 한도로 다시 예약한 요청의 정상 응답이 버려짐 | `harvest/crawler/scraper/middlewares.py:RateLimitedProxyMiddleware`, `harvest/crawler/engine.py:handle_request_failure()` | 재예약 때 던진 `IgnoreRequest`가 errback을 불러 그 URL이 먼저 실패로 집계됐고, 나중의 200 응답은 중복으로 버려졌다 | `RequeuedRequest`로 구분해 errback이 보고하지 않게 함. 재시도 5회 초과 포기는 그대로 실패. 로컬 프록시로 URL 4개 확인: 수정 전 성공 0 → 수정 후 4 | - |
+| ㊵ | Retry 설정값이 수집에 적용되지 않음 | `harvest/crawler/worker.py:set_scrapy_settings()` | `retry`를 `RETRY_TIMES`로 넘기지 않아 설정과 무관하게 Scrapy 기본값 2회로 동작했고, 시작 로그에는 설정값이 찍혔다 | `RETRY_TIMES`에 적용(`retry`가 없으면 2회, 0이면 재시도 없음). 렌더링(브라우저) 수집에서의 효과는 미확인 | - |
 
 ---
 
-## 2. 미해결·보류 이슈 (4건)
+## 2. 미해결·보류 이슈 (6건)
+
+### ㊶ 세션 설정의 "최대 재시도 횟수" 입력칸이 동작하지 않음 — ❌ 미해결 (2026-12-03)
+
+- **위치**: `harvest/gui/layout/session.py:_retry_spin`
+- **상세**: 값을 읽는 코드가 없다. 실제로 적용되는 것은 수집 설정과 스케줄의 Retry뿐이라 사용자가 오해할 수 있다.
+- **필요 조치**: 입력칸을 없앨지, 용도를 정해 연결할지 결정한다.
+
+### ㊴ 스케줄 상태가 화면과 다른 키에 저장됨 — ❌ 미해결 (2026-12-03)
+
+- **위치**: `harvest/core/conf.py:update_schedule_status()`, `harvest/gui/layout/scheduler.py`(상태 열), `harvest/gui/trigger/scheduler.py`
+- **상세**: `update_schedule_status()`는 스케줄 항목의 최상위 `status` 키에 쓰지만, 화면과 `mark_done()`·`_load_schedules_from_json()`은 `schedule.status`를 읽는다. 그래서 상태 열은 "실행 중"·"대기"로 바뀌지 않고, 저장 파일에는 쓰이지 않는 `status` 키가 남는다. 1회 스케줄의 "완료" 판정만 `schedule.status`를 직접 쓴다.
+- **필요 조치**: 어느 키를 기준으로 할지 정하고 한쪽으로 통일한다. 기존 저장 파일의 최상위 `status`는 읽을 때 정리한다.
 
 ### ㉝ 수집 자식 프로세스 행(hang) 감지 없음 — ❌ 미해결 (2026-10-16)
 

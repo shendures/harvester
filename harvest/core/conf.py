@@ -18,8 +18,9 @@ logger = logging.getLogger(__name__)
 #  GUI 로그 뷰어 연결 (지연 주입)
 # ══════════════════════════════════════════════════════
 # conf.py는 순수 파이썬 모듈로 PyQt/layout/trigger를 import하지 않는다(순환참조
-# 회피). GUI가 준비되면 main.py가 set_error_reporter()로 log_manager.append_log를
-# 주입하고, 그 전에 발생한 경고/오류는 버퍼에 쌓아뒀다가 주입 시점에 한꺼번에 전달한다.
+# 회피). GUI가 준비되면 app.py가 set_error_reporter()로 log_manager.report.emit을
+# 주입하고(작업 스레드에서 보고해도 화면은 메인 스레드가 갱신), 그 전에 발생한
+# 경고/오류는 버퍼에 쌓아뒀다가 주입 시점에 한꺼번에 전달한다.
 _error_reporter: Optional[Callable[[str, str], None]] = None
 _pending_reports: list[tuple[str, str]] = []
 
