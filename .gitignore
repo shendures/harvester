@@ -235,3 +235,7 @@ _build_staging/
 AGENTS.md
 CLAUDE.md
 scripts/model-tuner.sh
+
+# 외부 판매용 문서·이미지 (로컬 전용)
+docs/KMONG_SERVICE.md
+output/
