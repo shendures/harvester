@@ -267,8 +267,6 @@ class SchedulerPageTriggers:
         if idx >= len(schedules):
             return
         s = schedules[idx]
-        store.update_schedule_status(idx, "실행 중")
-        self._refresh_table()
 
         blueprint = BlueprintStorage().get(s.get("seq_no"))
         if blueprint is None:
@@ -337,6 +335,18 @@ class SchedulerPageTriggers:
         self.next_task_lbl.setStyleSheet(
             f"color:{ACCENT_LIGHT}; font-size:13px; font-weight:bold; "
             f"background:transparent; border:none;")
+
+    def mark_running(self, job_name: str | None) -> None:
+        """워커가 시작하는 작업만 "실행 중"으로 표시한다(job_name이 None이면 스케줄 외 실행).
+
+        워커는 한 번에 하나라서, 교체되어 mark_done()을 못 받은 이전 스케줄은 "대기"로 되돌린다.
+        """
+        for i, s in enumerate(store.get_schedules()):
+            if s["task_nm"] == job_name:
+                store.update_schedule_status(i, "실행 중")
+            elif s["schedule"].get("status") == "실행 중":
+                store.update_schedule_status(i, "대기")
+        self._refresh_table()
 
     def mark_done(self, job_name: str, total: int | None = None) -> datetime | None:
         """작업 종료 후 interval에 따라 next run_at 자동 계산하여 재스케줄링
@@ -416,6 +426,10 @@ class SchedulerPageTriggers:
             now = datetime.now()
             for entry in saved:
                 try:
+                    entry.pop("status", None)
+                    # 실행 중에 저장된 뒤 앱이 종료된 항목 — 지금 도는 워커는 없다
+                    if entry.get("schedule", {}).get("status") == "실행 중":
+                        entry["schedule"]["status"] = "대기"
                     run_at_raw = entry.get("schedule", {}).get("run_at")
                     run_at_dt  = (datetime.fromisoformat(run_at_raw)
                                   if isinstance(run_at_raw, str) else None)
