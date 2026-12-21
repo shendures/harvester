@@ -223,7 +223,7 @@ class DataStore:
             logger.warning("[DataStore] update_schedule_status: 유효하지 않은 인덱스 타입 (%s)", type(idx))
             return
         if 0 <= idx < len(self._schedules):
-            self._schedules[idx]["status"] = status
+            self._schedules[idx]["schedule"]["status"] = status
         else:
             logger.warning("[DataStore] update_schedule_status: 범위를 벗어난 인덱스 (%d / %d)", idx, len(self._schedules))
 

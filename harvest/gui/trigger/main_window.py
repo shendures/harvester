@@ -248,6 +248,7 @@ class MainWindowTriggersSingle:
         self._worker.log_message.connect(self.log_manager.append_log)
         self._worker.finished.connect(self._on_finished)
         self._worker.start()
+        self.schedule_page.mark_running(cfg.get("task_nm"))
         self.global_toolbar.set_running(True)
         self.dashboard._update_step_ui(2)
 
@@ -560,6 +561,7 @@ class MainWindowTriggersMulti(MainWindowTriggersSingle):
         self._worker.log_message.connect(self.log_manager.append_log)
         self._worker.finished.connect(self._on_finished)
         self._worker.start()
+        self.schedule_page.mark_running(cfg.get("task_nm"))
 
         self._broadcast_blueprint_status(seq_no, "running")
         self.global_toolbar.set_running(True)

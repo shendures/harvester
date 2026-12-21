@@ -7,8 +7,8 @@
 > 표 안의 파일 경로·문서명은 작성 시점의 기록이므로 보존합니다(최상위 `conf.py`·`layout/`·`trigger/`·`scraper/` 등은 이후 `harvest/` 패키지로 옮겨졌고, 이전 경로 대응은 [MODULE_SPEC.md](MODULE_SPEC.md) 참고). 2026-09-28 정리 전 커밋 메시지의 이슈 번호는 현재 번호와 다를 수 있습니다.
 
 - **최초 감사 일자**: 2026-07-03 ~ 2026-07-04
-- **최신 갱신**: 2026-12-03
-- **현황**: 해결 21건 · 미해결 5건 · 보류 1건
+- **최신 갱신**: 2026-12-18
+- **현황**: 해결 23건 · 미해결 3건 · 보류 1건
 
 > **작성 규칙**: 해결된 이슈(✅)는 §1 표(`# | 이슈 | 위치 | 원인 | 해결 | PR/커밋`)에 한 행으로 추가합니다.
 > 미해결(❌)·보류(⏸) 이슈는 표에 넣지 않고 §2에 `### 항목명 — 상태 (날짜)` 헤딩과 `위치/상세/사유·필요 조치` 불릿 리스트로 작성합니다 — 표 셀에는 진행 중인 원인 분석·대안 검토 같은 긴 서술이 담기지 않기 때문입니다.
@@ -16,7 +16,7 @@
 
 ---
 
-## 1. 해결된 이슈 (21건)
+## 1. 해결된 이슈 (23건)
 
 | # | 이슈 | 위치 | 원인 | 해결 | PR/커밋 |
 |---|---|---|---|---|---|
@@ -41,22 +41,12 @@
 | ㊲ | 통계 저장 실패 로그가 작업 스레드에서 화면을 직접 건드림 | `harvest/app.py`, `harvest/gui/trigger/log_viewer.py` | `conf._report()`에 주입한 `append_log`가 일반 함수 호출이라, 수집 스레드의 `save_stats_history()`가 실패하면 그 스레드에서 로그 창 위젯을 수정했다 | `LogViewerDialog.report` 시그널의 `emit`을 주입해 메인 스레드에서 기록. 저장 실패를 일으켜 전후 실행 스레드를 확인(수정 전에도 경고·강제 종료는 관찰되지 않음) | - |
 | ㊳ | 프록시 한도로 다시 예약한 요청의 정상 응답이 버려짐 | `harvest/crawler/scraper/middlewares.py:RateLimitedProxyMiddleware`, `harvest/crawler/engine.py:handle_request_failure()` | 재예약 때 던진 `IgnoreRequest`가 errback을 불러 그 URL이 먼저 실패로 집계됐고, 나중의 200 응답은 중복으로 버려졌다 | `RequeuedRequest`로 구분해 errback이 보고하지 않게 함. 재시도 5회 초과 포기는 그대로 실패. 로컬 프록시로 URL 4개 확인: 수정 전 성공 0 → 수정 후 4 | - |
 | ㊵ | Retry 설정값이 수집에 적용되지 않음 | `harvest/crawler/worker.py:set_scrapy_settings()` | `retry`를 `RETRY_TIMES`로 넘기지 않아 설정과 무관하게 Scrapy 기본값 2회로 동작했고, 시작 로그에는 설정값이 찍혔다 | `RETRY_TIMES`에 적용(`retry`가 없으면 2회, 0이면 재시도 없음). 렌더링(브라우저) 수집에서의 효과는 미확인 | - |
+| ㊴ | 스케줄 상태 열이 "실행 중"·"대기"로 바뀌지 않음 | `harvest/core/conf.py:update_schedule_status()`, `harvest/gui/trigger/scheduler.py`, `harvest/gui/trigger/main_window.py:_launch_worker()` | 상태를 최상위 `status` 키에 쓰고 화면은 `schedule.status`를 읽었다 | `schedule.status`에 쓰도록 통일. "실행 중" 전환은 대기 큐 등록 시점이 아닌 워커 시작 시점(`mark_running()`)에 한다. 로드 시 최상위 `status`를 지우고 남은 "실행 중"은 "대기"로 되돌림. Windows 확인 필요 | - |
+| ㊶ | 세션 설정의 "최대 재시도 횟수" 입력칸이 동작하지 않음 | `harvest/gui/layout/session.py` | 값을 읽는 코드가 없는 입력칸 | 입력칸 삭제(재시도는 수집 설정·스케줄의 Retry가 담당). Windows 확인 필요 | - |
 
 ---
 
-## 2. 미해결·보류 이슈 (6건)
-
-### ㊶ 세션 설정의 "최대 재시도 횟수" 입력칸이 동작하지 않음 — ❌ 미해결 (2026-12-03)
-
-- **위치**: `harvest/gui/layout/session.py:_retry_spin`
-- **상세**: 값을 읽는 코드가 없다. 실제로 적용되는 것은 수집 설정과 스케줄의 Retry뿐이라 사용자가 오해할 수 있다.
-- **필요 조치**: 입력칸을 없앨지, 용도를 정해 연결할지 결정한다.
-
-### ㊴ 스케줄 상태가 화면과 다른 키에 저장됨 — ❌ 미해결 (2026-12-03)
-
-- **위치**: `harvest/core/conf.py:update_schedule_status()`, `harvest/gui/layout/scheduler.py`(상태 열), `harvest/gui/trigger/scheduler.py`
-- **상세**: `update_schedule_status()`는 스케줄 항목의 최상위 `status` 키에 쓰지만, 화면과 `mark_done()`·`_load_schedules_from_json()`은 `schedule.status`를 읽는다. 그래서 상태 열은 "실행 중"·"대기"로 바뀌지 않고, 저장 파일에는 쓰이지 않는 `status` 키가 남는다. 1회 스케줄의 "완료" 판정만 `schedule.status`를 직접 쓴다.
-- **필요 조치**: 어느 키를 기준으로 할지 정하고 한쪽으로 통일한다. 기존 저장 파일의 최상위 `status`는 읽을 때 정리한다.
+## 2. 미해결·보류 이슈 (4건)
 
 ### ㉝ 수집 자식 프로세스 행(hang) 감지 없음 — ❌ 미해결 (2026-10-16)
 
