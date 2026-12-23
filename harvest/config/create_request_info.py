@@ -49,6 +49,9 @@ def create_request_info_setting_file(blueprint_list, save_file_nm):
     수집 정보 설정 파일을 생성합니다.
     blueprint_list: 리스트 내 딕셔너리 형태의 데이터
     """
+    # DB 조회가 실패해도 빈 목록이 오므로, 비어 있으면 기존 설정과 이력을 건드리지 않는다.
+    if not blueprint_list:
+        raise ValueError("조회된 블루프린트가 없어 설정 파일을 만들지 않습니다. DB 연결과 active 값을 확인하세요.")
     request_info_setting_list = map_blueprints_to_request_info(blueprint_list)
 
     save_path_local = os.path.join(utility.config_dir(), f"{save_file_nm}.json")
@@ -57,9 +60,7 @@ def create_request_info_setting_file(blueprint_list, save_file_nm):
     try:
         with open(tmp_path, "w", encoding="utf-8") as f:
             json.dump(request_info_setting_list, f, ensure_ascii=False, indent=4)
-        # DB 조회가 실패해도 빈 목록이 오므로, 대상이 있을 때만 이력을 비운다.
-        if request_info_setting_list:
-            _move_stats_history(moved)
+        _move_stats_history(moved)
         # 이력을 모두 옮긴 뒤에 설정을 바꿔, 새 설정에 옛 통계가 섞이지 않게 한다.
         os.replace(tmp_path, save_path_local)
     except Exception:

@@ -145,6 +145,18 @@ def _quarantine(path: str) -> None:
         logger.error("[DataStore] 손상된 통계 이력 보존 실패: %s", e)
 
 
+def preserve_corrupt(path: str) -> bool:
+    """다음 저장이 덮어쓰기 전에 읽지 못한(일부라도) 설정 파일을 .corrupt로 복사한다."""
+    try:
+        shutil.copy2(path, path + CORRUPT_SUFFIX)
+    except OSError as e:
+        logger.error("[preserve_corrupt] 손상 파일 보존 실패: %s", e)
+        _report("err", f"손상된 설정 파일 보존 실패 — 이번 실행에서는 저장하지 않음: {path}")
+        return False
+    _report("warn", f"읽지 못한 설정 원본 보존: {path + CORRUPT_SUFFIX}")
+    return True
+
+
 # ══════════════════════════════════════════════════════
 #  SHARED DATA STORE  (크롤 결과 / 스케줄 공유)
 # ══════════════════════════════════════════════════════
@@ -360,6 +372,7 @@ class BlueprintStorage(_LazyInitSingleton):
         # 수집 정보 로드 — 항상 list[dict]로 정규화하고, 그중 하나를
         # "활성 블루프린트"로 가리킨다. read()는 기존 계약(단일 dict 반환)을
         # 유지하되 활성 블루프린트를 반환한다.
+        self._save_blocked = False
         self._blueprints = self._load()
         self._active_seq_no = self._blueprints[0].get("seq_no")
 
@@ -405,7 +418,7 @@ class BlueprintStorage(_LazyInitSingleton):
             else:
                 logger.error("[BlueprintStorage] 지원하지 않는 JSON 루트 타입: %s", type(raw))
                 _report("err", "수집 설정 형식 오류 — 기본값으로 초기화")
-                return [self._ensure_seq_no(self._safe_fallback(), 0, [])]
+                return self._damaged(target)
 
             validated = []
             for i, item in enumerate(candidates):
@@ -418,17 +431,24 @@ class BlueprintStorage(_LazyInitSingleton):
             if not validated:
                 logger.error("[BlueprintStorage] 유효한 블루프린트 없음, 기본값 사용")
                 _report("err", "사용 가능한 수집 설정 없음 — 기본값으로 초기화")
-                return [self._ensure_seq_no(self._safe_fallback(), 0, [])]
+                return self._damaged(target)
+            if len(validated) < len(candidates):
+                self._save_blocked = not preserve_corrupt(target)
             return validated
 
         except json.JSONDecodeError as e:
             logger.error("[BlueprintStorage] JSON 파싱 실패 (%s): %s", target, e)
             _report("err", "수집 설정 파일 손상 — 기본값으로 초기화")
-            return [self._ensure_seq_no(self._safe_fallback(), 0, [])]
+            return self._damaged(target)
         except Exception as e:
             logger.error("[BlueprintStorage] 로드 실패: %s", e)
             _report("err", "수집 설정 로드 실패 — 기본값으로 초기화")
-            return [self._ensure_seq_no(self._safe_fallback(), 0, [])]
+            return self._damaged(target)
+
+    def _damaged(self, target: str) -> list:
+        """읽지 못한 원본을 보존하고 기본값 블루프린트를 돌려준다."""
+        self._save_blocked = not preserve_corrupt(target)
+        return [self._ensure_seq_no(self._safe_fallback(), 0, [])]
 
     @staticmethod
     def _ensure_seq_no(item: dict, index: int, accepted: list) -> dict:
@@ -548,8 +568,11 @@ class BlueprintStorage(_LazyInitSingleton):
 
     def save(self) -> None:
         """현재 메모리의 전체 블루프린트 리스트를 request_info.json에 그대로 저장한다."""
+        if self._save_blocked:
+            _report("err", "수집 설정 저장 안 함 — 손상된 원본을 보존하지 못함")
+            return
         try:
-            with open(self.file_path, "w", encoding="utf-8") as f:
+            with utility.atomic_open(self.file_path, encoding="utf-8") as f:
                 json.dump(self._blueprints, f, ensure_ascii=False, indent=4)
         except Exception as e:
             logger.error("[BlueprintStorage] 저장 실패: %s", e)

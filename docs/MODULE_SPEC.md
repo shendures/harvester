@@ -95,7 +95,7 @@ QWidget 트리 구성만 담당(동작 로직 없음), 같은 이름의 `harvest
 | `log_viewer.py` | `LogViewerDialog` | 로그 뷰어(레벨 필터 ALL/INFO/OK/WARN/ERR + 키워드 검색). 플래그의 뜻은 [ARCHITECTURE.md](ARCHITECTURE.md) 3.5절 |
 | `main_window.py` | `MainWindowTriggersSingle/Multi` | **오케스트레이션 핵심** — 워커 실행, 완료 후 정제·저장·스케줄 재무장 총괄. `_on_finished()`가 종료를 interrupted/aborted/0건/정상으로 나눠 처리하고(aborted·0건도 스케줄 재무장과 대기 큐 소비는 계속), 모달이 금지된 실행의 실패는 트레이 알림 + 대시보드 배너로 알린다. 다중은 `_record_batch_outcome()`이 선택·전체 수집의 마지막 건에서 성공/경고/0건/실패 요약 로그를 남긴다. 요청 결과 판정과 자동 정제·저장은 단일·다중 공용 `_finish_collected()`/`_run_auto_save()`가 맡고, `_log_collection_done()`이 작업별 플래그를 모아 마무리 로그를 남긴다 |
 | `monitor.py` | `MonitorPageTriggers` | 정제 실행(`preprocess.DataRefiner`), 파일/DB 저장(`db_conn.save_db`). 두 함수는 로그 플래그(ok/warn/err)를 반환한다. 자동 저장(`notify_empty=False`)에서는 정제 불가·오류 팝업을 로그로 대체하고, 무인 실행의 저장 실패는 트레이 알림도 띄운다 |
-| `scheduler.py` | `SchedulerPageTriggers` | 스케줄 등록/수정, QTimer 카운트다운, `schedules.json` 영속화 |
+| `scheduler.py` | `SchedulerPageTriggers` | 스케줄 등록/수정, QTimer 카운트다운, `schedules.json` 영속화. 다음 실행 시각은 `_next_run()` 한 곳에서 계산하고 타이머는 작업명으로 관리한다. 삭제·수정은 `schedule_removed` 시그널로 대기 큐에서도 뺀다 |
 | `session.py` | `SessionSettingsPageTriggers` | 프록시 추가/삭제/Import, 병렬 헬스체크 |
 | `statistics.py` | `StatisticsPageTriggers` | KPI·분포·세션 이력 재계산, 신뢰구간·회차별 패턴 기반 수집 상태 평가(`evaluate`, 판정은 최근 5회 수집 창). 블루프린트 검증 `engine.validate_blueprint_conditions()`를 호출하는 유일한 GUI 모듈 |
 | `toolbar.py` | `GlobalToolbarTriggers` | 시작/중지 흐름, 수집설정 영속화 후 실행 요청, 단일의 URL 옆 키워드 입력칸 저장과 키워드 설정 다이얼로그(다중은 `monitor.py`의 "⚙" 다이얼로그, 입력 위젯은 `common.py` `_build_keyword_field()` 공용) |

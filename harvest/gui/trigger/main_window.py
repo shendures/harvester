@@ -57,7 +57,7 @@ class MainWindowTriggersSingle:
         """task가 스케줄 실행(task_nm 보유)이면 schedule_page에 종료 표시하고 다음 실행 시각을 반환한다."""
         job_name = task.get("task_nm")
         if job_name:
-            return self.schedule_page.mark_done(job_name, total=total)
+            return self.schedule_page.mark_done(job_name, total=total, reg_id=task.get("reg_id"))
         return None
 
     def _rearm_stopped_schedule(self, task: dict) -> None:
@@ -69,8 +69,15 @@ class MainWindowTriggersSingle:
         if not job_name:
             return
         next_run = self._mark_schedule_done(task, total=None)
-        outcome = f"다음 실행 {next_run:%Y-%m-%d %H:%M}으로 예약" if next_run else "다음 실행 예약 없음(1회 스케줄)"
+        outcome = f"다음 실행 {next_run:%Y-%m-%d %H:%M}으로 예약" if next_run else "다음 실행 예약 없음"
         self.log_manager.append_log("info", f"[스케줄] '{job_name}' 중지됨 — {outcome}")
+
+    def _drop_queued_schedule(self, name: str) -> None:
+        """삭제·수정한 스케줄의 옛 내용이 대기 큐에서 실행되지 않게 뺀다."""
+        kept = [cfg for cfg in self._pending_queue if cfg.get("task_nm") != name]
+        if len(kept) < len(self._pending_queue):
+            self._pending_queue[:] = kept
+            self.log_manager.append_log("info", f"[스케줄] '{name}' 대기 중인 실행 취소")
 
     def _reset_all_pages(self):
         _reset_pages(self.dashboard, self.monitor_page)

@@ -4,6 +4,8 @@
 import os
 import re
 import json
+import uuid
+import calendar
 from copy import deepcopy
 from datetime import datetime, timedelta
 
@@ -33,6 +35,35 @@ from .common import (
     _warn_custom_rule_missing, _sync_custom_rule_checkbox, _handle_custom_rule_toggle,
     _resize_dialog_to_fit, _wire_output_mode_toggle, _boxed_panel_qss, _build_dialog_button_row,
 )
+
+_WEEKDAYS = ["월요일", "화요일", "수요일", "목요일", "금요일", "토요일", "일요일"]   # datetime.weekday() 순서
+
+
+def _next_run(after: datetime, iv_key: str, exec_str: str) -> datetime | None:
+    """exec_str("매일 HH:MM:SS"·"매주 월요일 …"·"매월 31일 …")의 after 이후 첫 실행 시각.
+    반복 주기가 아니거나 exec_str을 해석할 수 없으면 None."""
+    try:
+        *head, clock = exec_str.split()
+        h, m, s = map(int, clock.split(":"))
+        at = after.replace(hour=h, minute=m, second=s, microsecond=0)
+        if iv_key == "daily":
+            return at if at > after else at + timedelta(days=1)
+        if iv_key == "weekly":
+            at += timedelta(days=(_WEEKDAYS.index(head[1]) - at.weekday()) % 7)
+            return at if at > after else at + timedelta(weeks=1)
+        if iv_key == "monthly":
+            day = int(head[1].removesuffix("일"))
+            year, month = after.year, after.month
+            while True:
+                # 그 달에 없는 날짜는 말일에 실행한다
+                at = at.replace(year=year, month=month, day=min(day, calendar.monthrange(year, month)[1]))
+                if at > after:
+                    return at
+                year, month = year + month // 12, month % 12 + 1
+    except (ValueError, IndexError, AttributeError):
+        pass
+    return None
+
 
 class SchedulerPageTriggers:
     """SchedulerPage의 스케줄 등록·수정·삭제·실행·타이머 메서드"""
@@ -115,26 +146,14 @@ class SchedulerPageTriggers:
         if iv_idx == 1:
             exec_str = f"매일 {h:02d}:{m:02d}:{s:02d}"
             iv_key   = "daily"
-            run_at   = now.replace(hour=h, minute=m, second=s, microsecond=0)
-            if run_at <= now:
-                run_at += timedelta(days=1)
         elif iv_idx == 2:
             day      = sched_info_dict["w_day"].currentText()
             exec_str = f"매주 {day} {h:02d}:{m:02d}:{s:02d}"
             iv_key   = "weekly"
-            run_at   = now.replace(hour=h, minute=m, second=s, microsecond=0)
-            if run_at <= now:
-                run_at += timedelta(days=7)
         elif iv_idx == 3:
             day      = int(sched_info_dict["m_day"].currentText())
             exec_str = f"매월 {day}일 {h:02d}:{m:02d}:{s:02d}"
             iv_key   = "monthly"
-            try:
-                run_at = now.replace(day=day, hour=h, minute=m, second=s, microsecond=0)
-            except ValueError:
-                run_at = now.replace(day=28, hour=h, minute=m, second=s, microsecond=0)
-            if run_at <= now:
-                run_at += timedelta(days=30)
         elif iv_idx == 4:
             qd       = sched_info_dict["date_edit"].date()
             exec_str = f"{qd.toString('yyyy-MM-dd')} {h:02d}:{m:02d}:{s:02d}"
@@ -149,6 +168,9 @@ class SchedulerPageTriggers:
                     "현재 시각 이후의 시간을 설정해 주세요.")
                 return
 
+        if iv_key in self._RECUR_STEP:
+            run_at = _next_run(now, iv_key, exec_str)
+
         is_file = (out_mode == "FILE")
         is_db   = (out_mode == "DB")
 
@@ -158,6 +180,8 @@ class SchedulerPageTriggers:
 
         common_fields = {
             "task_nm":      name_val,
+            # 지우고 같은 이름으로 다시 등록해도 옛 작업의 완료 통지가 섞이지 않게 하는 식별값
+            "reg_id":       uuid.uuid4().hex,
             "seq_no":       sched_info_dict["blueprint_combo"].currentData(),
             "callback_url": url_val,
             "delay":        sched_info_dict["delay"].value(),
@@ -232,10 +256,11 @@ class SchedulerPageTriggers:
             store.add_schedule(schedule_info)
             dlg.accept()
             self._refresh_table()
-            self._register_timer(len(store.get_schedules()) - 1)
+            self._register_timer(name_val)
         else:
             target = store.get_schedules()[idx]
-            for key in ("task_nm", "seq_no", "callback_url", "delay", "threads",
+            old_name = target["task_nm"]
+            for key in ("task_nm", "reg_id", "seq_no", "callback_url", "delay", "threads",
                         "timeout", "retry", "user_agent", "cookie", "proxy"):
                 target[key] = common_fields[key]
             target.pop("show_browser", None)
@@ -248,25 +273,36 @@ class SchedulerPageTriggers:
             target["extract"]["refine_rules"] = refine_rules_values
             target["extract"]["fill_null_value"] = refine_fill_value
             target["schedule"].update(common_fields["schedule"])
-            if idx in self._timers:
-                self._timers[idx].stop()
-                del self._timers[idx]
+            self._stop_timer(old_name)
+            self.schedule_removed.emit(old_name)
             dlg.accept()
             self._refresh_table()
-            self._register_timer(idx)
+            self._register_timer(name_val)
 
         self._save_schedules_to_json()
 
     def _delete_schedule(self, idx):
+        name = store.get_schedules()[idx]["task_nm"]
+        self._stop_timer(name)
         store.remove_schedule(idx)
+        self.schedule_removed.emit(name)
         self._refresh_table()
         self._save_schedules_to_json()
 
-    def _run_now(self, idx):
-        schedules = store.get_schedules()
-        if idx >= len(schedules):
+    @staticmethod
+    def _find_schedule(name: str) -> dict | None:
+        return next((s for s in store.get_schedules() if s["task_nm"] == name), None)
+
+    def _stop_timer(self, name: str) -> None:
+        timer = self._timers.pop(name, None)
+        if timer is not None:
+            timer.stop()
+            timer.deleteLater()   # 부모(페이지)가 있어 직접 지우지 않으면 쌓인다
+
+    def _run_now(self, name):
+        s = self._find_schedule(name)
+        if s is None:
             return
-        s = schedules[idx]
 
         blueprint = BlueprintStorage().get(s.get("seq_no"))
         if blueprint is None:
@@ -278,6 +314,7 @@ class SchedulerPageTriggers:
                 f"[스케줄] '{s['task_nm']}' 수집 대상 없음 — '{blueprint.get('title')}'(으)로 대신 실행")
         self.sched_task.update(blueprint)
         self.sched_task.update(s)
+        self.sched_task["reg_id"] = s.get("reg_id")
         # sched_task는 재사용되므로 이전 대상의 값이 남지 않게 매번 대입한다.
         self.sched_task["show_browser"] = s.get("show_browser", self._blueprint_show_browser(blueprint))
         self.sched_task["use_keyword"] = blueprint.get("use_keyword", False)
@@ -289,11 +326,11 @@ class SchedulerPageTriggers:
         """수집 대상의 수집 설정에 저장된 "브라우저 창 표시" 값(없으면 표시)."""
         return (blueprint.get("collect_settings") or {}).get("show_browser", True)
 
-    def _register_timer(self, idx):
-        schedules = store.get_schedules()
-        if idx >= len(schedules):
+    def _register_timer(self, name):
+        self._stop_timer(name)
+        s = self._find_schedule(name)
+        if s is None:
             return
-        s      = schedules[idx]
         run_at = s["schedule"]["run_at"]
         if not run_at:
             return
@@ -301,12 +338,12 @@ class SchedulerPageTriggers:
         t  = QTimer(self)
         t.setSingleShot(True)
         if ms > self._MAX_TIMER_MS:
-            t.timeout.connect(lambda i=idx: self._register_timer(i))
+            t.timeout.connect(lambda n=name: self._register_timer(n))
             t.start(self._MAX_TIMER_MS)
         else:
-            t.timeout.connect(lambda i=idx: self._run_now(i))
+            t.timeout.connect(lambda n=name: self._run_now(n))
             t.start(ms)
-        self._timers[idx] = t
+        self._timers[name] = t
 
     def _update_countdown(self):
         """1초마다 Next Task 라벨 + Next Runtime 컬럼 갱신"""
@@ -350,34 +387,34 @@ class SchedulerPageTriggers:
                 store.update_schedule_status(i, "대기")
         self._refresh_table()
 
-    def mark_done(self, job_name: str, total: int | None = None) -> datetime | None:
+    def mark_done(self, job_name: str, total: int | None = None,
+                  reg_id: str | None = None) -> datetime | None:
         """작업 종료 후 interval에 따라 next run_at 자동 계산하여 재스케줄링
 
         Returns:
-            다음 실행 시각. 1회 스케줄(삭제됨)이거나 이름이 같은 스케줄이 없으면 None.
+            다음 실행 시각. 1회 스케줄(삭제됨)이거나 이름·등록 식별값이 같은 스케줄이 없으면 None.
         """
         now = datetime.now()
         next_run = None
         for i, s in enumerate(store.get_schedules()):
-            if s["task_nm"] != job_name:
+            if s["task_nm"] != job_name or s.get("reg_id") != reg_id:
                 continue
             if total is not None:
                 s["last_result"] = {"total": total, "finished_at": now.isoformat()}
             iv_key = s["schedule"]["interval"]
             run_at = s["schedule"].get("run_at", now)
             if iv_key not in self._RECUR_STEP:
+                self._stop_timer(job_name)
                 store.remove_schedule(i)
                 self._refresh_table()
                 # 저장하지 않으면 다음 기동 때 이미 실행한 스케줄을 "실행하지 않음"으로 알리게 된다
                 self._save_schedules_to_json()
                 return None
-            # 대기 큐에 밀려 늦게 실행되는 등 지연이 한 주기를 넘어도 다음 실행
-            # 시각이 과거에 남지 않도록 _advance_to_future()로 한 번 더 보정
-            # (과거에 남으면 _register_timer()가 즉시 재실행시키는 것과 같은 버그).
-            next_run = self._advance_to_future(run_at + self._RECUR_STEP[iv_key], iv_key)
+            # 늦게 끝났어도 과거 시각이 남지 않게 지금 이후의 회차를 고른다
+            next_run = self._following_run(max(now, run_at or now), iv_key, s["schedule"].get("exec_str", ""), run_at)
             store.get_schedules()[i]["schedule"]["run_at"] = next_run
             store.update_schedule_status(i, "대기")
-            self._register_timer(i)
+            self._register_timer(job_name)
         self._refresh_table()
         self._save_schedules_to_json()
         return next_run
@@ -391,29 +428,29 @@ class SchedulerPageTriggers:
                 if isinstance(run_at, datetime):
                     entry["schedule"]["run_at"] = run_at.isoformat()
                 serializable.append(entry)
+            if self._save_blocked:
+                conf._report("err", "[스케줄] 저장 안 함 — 손상된 원본을 보존하지 못함")
+                return
             os.makedirs(self.app_dir, exist_ok=True)
-            with open(self.file_path, "w", encoding="utf-8") as f:
+            with utility.atomic_open(self.file_path, encoding="utf-8") as f:
                 json.dump(serializable, f, ensure_ascii=False, indent=2)
         except Exception as e:
             conf._report("err", f"[스케줄] 저장 실패 — 다음 실행 때 변경 내용이 사라질 수 있음: {e}")
 
     _RECUR_STEP = {"daily": timedelta(days=1), "weekly": timedelta(weeks=1), "monthly": timedelta(days=30)}
 
-    def _advance_to_future(self, run_at: datetime, iv_key: str) -> datetime:
-        """run_at이 과거 시각이면 iv_key 주기만큼 반복해서 더해 미래 시각으로 당깁니다.
+    def _following_run(self, after: datetime, iv_key: str, exec_str: str, run_at: datetime | None) -> datetime:
+        """after 이후의 실행 시각. exec_str을 해석할 수 없는 옛 항목은 저장된 시각에 주기를 더한다.
 
-        앱이 꺼져 있는 동안 실행 시각이 지나버린 반복 스케줄을 그대로 두면
-        _register_timer()가 ms=max(0, 음수)=0으로 계산해 앱 기동 직후
-        (시작 버튼을 누르지 않아도) 즉시 실행돼 버리므로, 로드 시점에 다음
-        미래 시각으로 보정합니다.
+        과거 시각이 남으면 _register_timer()가 앱 기동 직후 바로 실행해 버린다.
         """
-        step = self._RECUR_STEP.get(iv_key)
-        if step is None:
-            return run_at
-        now = datetime.now()
-        while run_at <= now:
-            run_at += step
-        return run_at
+        next_run = _next_run(after, iv_key, exec_str)
+        if next_run is not None:
+            return next_run
+        next_run = run_at or after
+        while next_run <= after:
+            next_run += self._RECUR_STEP[iv_key]
+        return next_run
 
     def _load_schedules_from_json(self):
         target = self.file_path if os.path.exists(self.file_path) else self.default_source
@@ -423,6 +460,7 @@ class SchedulerPageTriggers:
             with open(target, "r", encoding="utf-8") as f:
                 saved = json.load(f)
             if not isinstance(saved, list):
+                self._save_blocked = not conf.preserve_corrupt(target)
                 conf._report("err", "[스케줄] 저장 파일 형식 오류 — 스케줄을 불러오지 못함")
                 return
             now = datetime.now()
@@ -441,8 +479,12 @@ class SchedulerPageTriggers:
                     if iv_key == "date" and run_at_dt and run_at_dt < now:
                         entry["schedule"]["status"] = "완료"
                         entry["schedule"]["run_at"]  = None
-                    elif run_at_dt and run_at_dt < now and iv_key in self._RECUR_STEP:
-                        entry["schedule"]["run_at"] = self._advance_to_future(run_at_dt, iv_key)
+                    elif run_at_dt and iv_key in self._RECUR_STEP:
+                        # 저장된 시각이 미래여도 다시 계산한다(요일·날짜가 틀리게 저장된 항목 보정)
+                        exec_str = entry["schedule"].get("exec_str", "")
+                        entry["schedule"]["run_at"] = (
+                            _next_run(now, iv_key, exec_str)
+                            or self._following_run(now, iv_key, exec_str, run_at_dt))
                     else:
                         entry["schedule"]["run_at"] = run_at_dt
                     store.add_schedule(entry)
@@ -454,12 +496,14 @@ class SchedulerPageTriggers:
                             f"[스케줄] '{entry.get('task_nm')}' 예약 시각({run_at_dt:%Y-%m-%d %H:%M}) 지남 — "
                             f"실행하지 않음{following}")
                 except Exception as e:
+                    self._save_blocked = not conf.preserve_corrupt(target)
                     conf._report("err", f"[스케줄] 항목 불러오기 실패 — 목록에서 제외: {e}")
                     continue
-            for idx, s in enumerate(store.get_schedules()):
+            for s in store.get_schedules():
                 if s["schedule"].get("status") != "완료":
-                    self._register_timer(idx)
+                    self._register_timer(s["task_nm"])
         except Exception as e:
+            self._save_blocked = not conf.preserve_corrupt(target)
             conf._report("err", f"[스케줄] 저장 파일 불러오기 실패 — 스케줄을 불러오지 못함: {e}")
 
     def _manage_schedule_task(self, sched_task=None, idx=None):

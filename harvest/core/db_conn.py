@@ -161,7 +161,7 @@ def _replace_mongo_collection(database, name: str, data: list[dict]) -> None:
     temp_name = f"{name}__saving_{uuid.uuid4().hex[:8]}"
     temp      = database.get_collection(temp_name)
     try:
-        temp.insert_many(data)
+        temp.insert_many([dict(d) for d in data])   # pymongo가 넘긴 dict에 _id를 붙인다
         temp.rename(name, dropTarget=True)
     except Exception:
         try:
@@ -435,7 +435,7 @@ def save_db(db_info: dict, data: list[dict], mode: str = "append") -> None:
             if mode == "overwrite":
                 _replace_mongo_collection(connector, name, data)
             else:
-                connector.get_collection(name).insert_many(data)
+                connector.get_collection(name).insert_many([dict(d) for d in data])
 
         except Exception as e:
             if _is_connection_error(e):

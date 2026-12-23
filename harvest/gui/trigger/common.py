@@ -721,7 +721,7 @@ def _build_output_file_page(defaults: dict, dlg) -> tuple:
     opt_lay.setSpacing(10)
     opt_lay.addWidget(parts.make_label("형식", TEXT_SECONDARY, 12))
     fmt_combo = QComboBox()
-    fmt_combo.addItems(["CSV", "JSON", "Excel"])
+    fmt_combo.addItems(["CSV", "JSON"])
     fmt_combo.setCurrentText(defaults.get("file_format") or "")
     opt_lay.addWidget(fmt_combo)
     opt_lay.addSpacing(10)

@@ -40,7 +40,7 @@ class ProxyHealthCheckThread(QThread):
     cancel()로 중도 취소할 수 있으며, 취소 이후에도 all_checked는 항상 emit됩니다.
     """
 
-    row_checked = pyqtSignal(int, bool)  # row_index, is_alive
+    row_checked = pyqtSignal(object, bool)  # row_key(id(row)), is_alive
     all_checked = pyqtSignal(int, int)  # alive_count, dead_count
 
     TEST_URL = "http://www.gstatic.com/generate_204"  # body 없이 204만 반환하는 경량 연결성 확인용 엔드포인트
@@ -53,8 +53,7 @@ class ProxyHealthCheckThread(QThread):
 
     def __init__(self, rows: list, parent=None):
         super().__init__(parent)
-        # rows: (테이블 행 인덱스, row dict) 튜플 리스트. 전체 목록 검사든 일부(예: 방금
-        # import된 행)만 검사든, 호출자가 실제 테이블 행 번호를 idx로 명시해 넘긴다.
+        # rows: (행 식별값, row dict) 튜플 리스트. 식별값은 row_checked로 그대로 돌려준다.
         self._rows = rows
         self._executor = None
 
@@ -275,7 +274,7 @@ class SessionSettingsPageTriggers:
             return
 
         self.pw.setEnabled(False)
-        rows = list(enumerate(deepcopy(self._proxy_rows)))
+        rows = [(id(row), deepcopy(row)) for row in self._proxy_rows]
         self._proxy_test_thread = ProxyHealthCheckThread(rows, parent=self)
         dlg = ProxyTestProgressDialog(self._proxy_test_thread, total=len(rows), parent=self)
         self._proxy_test_thread.row_checked.connect(self._apply_health_check_result)
@@ -345,8 +344,20 @@ class SessionSettingsPageTriggers:
         root.addLayout(_build_dialog_button_row(ok_btn, cancel_btn))
         dlg.exec()
 
+    def _table_row_key(self, row: int):
+        item = self._proxy_table.item(row, 0)
+        return item.data(Qt.ItemDataRole.UserRole) if item else None
+
+    def _proxy_data(self, row: int):
+        """표의 row번째 행에 해당하는 _proxy_rows 항목(없으면 None)."""
+        key = self._table_row_key(row)
+        return next((data for data in self._proxy_rows if id(data) == key), None)
+
     def _delete_row(self, row_idx):
         if 0 <= row_idx < self._proxy_table.rowCount():
+            data = self._proxy_data(row_idx)
+            if data is not None:
+                del self._proxy_rows[next(i for i, d in enumerate(self._proxy_rows) if d is data)]
             self._proxy_table.removeRow(row_idx)
             # NO(col 0)가 항상 1..N 연속이 되도록, 삭제된 행 아래의 번호를 다시 매김
             t = self._proxy_table
@@ -367,11 +378,9 @@ class SessionSettingsPageTriggers:
         _on_proxy_item_changed 는 programmatic 변경(blockSignals 해제 후 재발화)
         방지 목적으로만 남겨둡니다.
         """
-        row = item.row()
-        if row >= len(self._proxy_rows):
-            return
-        current_enabled = self._proxy_rows[row]["enabled"]
-        self._toggle_proxy_enabled(row, not current_enabled)
+        data = self._proxy_data(item.row())
+        if data is not None:
+            self._toggle_proxy_enabled(item.row(), not data["enabled"])
 
     def _proxy_table_context_menu(self, pos):
         """
@@ -417,21 +426,22 @@ class SessionSettingsPageTriggers:
                 status_item.setCheckState(
                     Qt.CheckState.Checked if enable else Qt.CheckState.Unchecked
                 )
-            if row < len(self._proxy_rows):
-                self._proxy_rows[row]["enabled"] = enable
+            data = self._proxy_data(row)
+            if data is not None:
+                data["enabled"] = enable
         finally:
             t.blockSignals(False)
 
-    def _apply_health_check_result(self, row: int, is_alive: bool) -> None:
+    def _apply_health_check_result(self, row_key, is_alive: bool) -> None:
         """
         ProxyHealthCheckThread.row_checked 수신 시 호출 — 응답 없는 프록시는
         _toggle_proxy_enabled()로 비활성화해 실제 수집 대상에서 제외합니다.
         """
-        t = self._proxy_table
-        if row >= t.rowCount():
+        if is_alive:
             return
-        if not is_alive:
-            self._toggle_proxy_enabled(row, False)
+        for row in range(self._proxy_table.rowCount()):
+            if self._table_row_key(row) == row_key:
+                self._toggle_proxy_enabled(row, False)
 
     def _on_proxy_item_changed(self, item):
         """
@@ -444,12 +454,12 @@ class SessionSettingsPageTriggers:
 
         [_seed / 대량 import 중 호출 방지]
         blockSignals(True)로 삽입 루프를 감싸면 이 슬롯이 호출되지 않습니다.
-        방어 조건으로 row >= len(_proxy_rows)이면 return합니다.
+        방어 조건으로 대응하는 _proxy_rows 항목이 없으면 return합니다.
         """
         if item.column() != 4:
             return   # 상태 컬럼(col 4) 이외 변경은 무시
         row = item.row()
-        if row >= len(self._proxy_rows):
+        if self._proxy_data(row) is None:
             return   # _proxy_rows 미등록 행 방어 (seed/import 중 누수 방지)
         enable = item.checkState() == Qt.CheckState.Checked
         self._toggle_proxy_enabled(row, enable)
