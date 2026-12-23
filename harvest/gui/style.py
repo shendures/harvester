@@ -13,7 +13,7 @@ from PyQt6.QtWidgets import (
 from PyQt6.QtCore import (
     Qt, QTimer, QPoint, QRect, QRectF, QSize, QByteArray, pyqtSignal, QCoreApplication, QEvent,
 )
-from PyQt6.QtGui import ( QColor, QPalette, QFontMetrics, QIcon, QPixmap, QPainter, QPolygon, QKeySequence, QCursor, QPen, QAction )
+from PyQt6.QtGui import ( QColor, QPalette, QFont, QFontMetrics, QIcon, QPixmap, QPainter, QPolygon, QKeySequence, QCursor, QPen, QAction )
 from PyQt6.QtSvg import QSvgRenderer
 
 from harvest.core import utility
@@ -60,7 +60,7 @@ class THEME:
         QHeaderView::section {{
             background: {self.BG_PRIMARY}; color: {self.TEXT_MUTED};
             border: none; border-bottom: 1px solid {self.BORDER};
-            padding: 6px 10px; font-size: 10px; letter-spacing: 1px;
+            padding: 6px 10px; font-size: 12px; letter-spacing: 1px;
         }}
         QTableWidget {{
             background: {self.BG_PRIMARY}; color: {self.TEXT_PRIMARY};
@@ -257,7 +257,7 @@ class THEME:
                 border: none;
                 border-bottom: 1px solid {self.BORDER};
                 padding: 6px 10px;
-                font-size: 10px;
+                font-size: 12px;
             }}
         """
 
@@ -986,7 +986,11 @@ class EqualSpacingTable(QTableWidget):
         위젯(체크박스·버튼 등)의 크기만 보호 대상으로 삼는다 — 일반 텍스트
         셀 값은 헤더보다 짧아지는 것을 막지 않는다(헤더보다 좁아지면 Qt
         기본 elide로 "…" 표시)."""
-        hdr_fm = QFontMetrics(self.horizontalHeader().font())
+        # header().font()에는 QSS ::section의 크기·자간이 반영되지 않는다
+        hdr_font = QFont(self.horizontalHeader().font())
+        hdr_font.setPixelSize(12)
+        hdr_font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 1)
+        hdr_fm = QFontMetrics(hdr_font)
         header_item = self.horizontalHeaderItem(col)
         max_w = hdr_fm.horizontalAdvance(header_item.text() if header_item else "") + self.H_PADDING
 
@@ -1486,7 +1490,7 @@ class EqualSpacingTable(QTableWidget):
                 border-right: 1px solid {self.theme.BORDER};
                 border-bottom: 1px solid {self.theme.BORDER};
                 padding: 6px {p}px;
-                font-size: 10px; letter-spacing: 1px;
+                font-size: 12px; letter-spacing: 1px;
             }}
             QHeaderView::section:last {{
                 border-right: none;
