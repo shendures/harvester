@@ -19,6 +19,7 @@ DB 연결 / 검증 / 읽기 / 저장 유틸리티
                             즉시 중단하며, 덮어쓰기는 한 트랜잭션(MongoDB는 임시 컬렉션 교체)으로 처리
 """
 
+import json
 import logging
 import urllib.parse
 import uuid
@@ -28,7 +29,7 @@ from pymongo.errors import ConnectionFailure, OperationFailure
 from sqlalchemy.exc import DBAPIError, InterfaceError, OperationalError
 from sqlalchemy import (
     create_engine, MetaData, Table, Column, inspect,
-    Integer, Float, Text, BigInteger, text,
+    Integer, Double, Text, BigInteger, text,
 )
 from harvest.config.env import config
 
@@ -36,6 +37,12 @@ logger = logging.getLogger(__name__)
 
 # 접속 대기 시간 — 끊긴 DB에서 저장·확인이 오래 매달리지 않게 한다
 DB_CONNECT_TIMEOUT_SECONDS = 3
+
+INT32_MAX = 2_147_483_647
+INT64_MAX = 2 ** 63 - 1          # signed BIGINT 상한 — 넘는 정수는 문자열로 저장한다
+DOUBLE_EXACT_INT_MAX = 2 ** 53   # 이보다 큰 정수는 double로 바꾸면 값이 달라진다
+# MySQL 테이블 이름은 64자까지라, 임시 이름을 만들 때 원래 이름을 이만큼만 쓴다
+MYSQL_TEMP_NAME_PREFIX_LEN = 40
 
 # pymysql 연결 오류 코드: 서버에 못 닿음(2002·2003), 서버 사라짐(2006), 연결 끊김(2013), 연결 종료(2055)
 _MYSQL_CONNECTION_ERROR_CODES = frozenset({2002, 2003, 2006, 2013, 2055})
@@ -132,20 +139,27 @@ def _write_sql_table(db_info: dict, data: list[dict], mode: str,
             pool_pre_ping=True,
         )
 
-        sample  = data[0]
-        columns = [Column(k, _infer_col_type(v)) for k, v in sample.items()]
+        # 행마다 키가 다를 수 있어 전체 행의 키를 열로 쓴다
+        names = _column_names(data)
+        types = {k: _infer_col_type([row.get(k) for row in data]) for k in names}
+        rows  = [{k: _to_sql_value(row.get(k), types[k]) for k in names} for row in data]
 
-        metadata      = MetaData()
-        table_kwargs  = {"schema": schema} if schema else {}
-        dynamic_table = Table(db_info["save_data_nm"], metadata, *columns, **table_kwargs)
+        def _define_table(name: str) -> Table:
+            table_kwargs = {"schema": schema} if schema else {}
+            return Table(name, MetaData(), *[Column(k, types[k]) for k in names], **table_kwargs)
 
-        # 삭제·생성·입력을 한 트랜잭션으로 묶어, 중간에 연결이 끊기면 기존 테이블이 남게 한다
-        # (MySQL은 DDL이 자동 확정돼 완전히 되돌리지 못한다)
+        if db_info["db_env"] == "MySQL" and mode == "overwrite":
+            _replace_mysql_table(engine, _define_table, db_info["save_data_nm"], rows)
+            return
+
+        dynamic_table = _define_table(db_info["save_data_nm"])
+
+        # 삭제·생성·입력을 한 트랜잭션으로 묶어, 중간에 실패하면 기존 테이블이 남게 한다
         with engine.begin() as conn:
             if mode == "overwrite":
                 dynamic_table.drop(conn, checkfirst=True)
-            metadata.create_all(conn)
-            conn.execute(dynamic_table.insert(), data)
+            dynamic_table.create(conn, checkfirst=True)
+            conn.execute(dynamic_table.insert(), rows)
 
     except Exception as e:
         if _is_connection_error(e):
@@ -171,18 +185,76 @@ def _replace_mongo_collection(database, name: str, data: list[dict]) -> None:
         raise
 
 
-def _infer_col_type(value):
+def _replace_mysql_table(engine, define_table, name: str, rows: list[dict]) -> None:
+    """임시 테이블에 다 넣은 뒤 이름을 바꿔 교체한다 — MySQL은 DROP이 바로 확정돼 트랜잭션으로 되돌릴 수 없다."""
+    suffix    = uuid.uuid4().hex[:8]
+    temp_name = f"{name[:MYSQL_TEMP_NAME_PREFIX_LEN]}__saving_{suffix}"
+    old_name  = f"{name[:MYSQL_TEMP_NAME_PREFIX_LEN]}__old_{suffix}"
+    quote     = engine.dialect.identifier_preparer.quote_identifier
+    temp      = define_table(temp_name)
+
+    def _execute(statement: str) -> None:
+        with engine.begin() as conn:
+            conn.execute(text(statement))
+
+    try:
+        with engine.begin() as conn:
+            temp.create(conn)
+            conn.execute(temp.insert(), rows)
+        with engine.connect() as conn:
+            existed = inspect(conn).has_table(name)
+        swap_in = f"{quote(temp_name)} TO {quote(name)}"
+        if not existed:
+            _execute(f"RENAME TABLE {swap_in}")
+            return
+        _execute(f"RENAME TABLE {quote(name)} TO {quote(old_name)}, {swap_in}")   # 한 문장이라 함께 바뀐다
+        try:
+            _execute(f"DROP TABLE {quote(old_name)}")
+        except Exception:
+            # 외래 키는 이름이 바뀐 이전 테이블을 따라간다 — 되돌리지 않으면 자식 행이 옛 데이터로 검사된다
+            try:
+                _execute(f"RENAME TABLE {quote(name)} TO {quote(temp_name)}, {quote(old_name)} TO {quote(name)}")
+            except Exception as restore_error:
+                logger.error("[_replace_mysql_table] 이전 테이블 복구 실패 — 새 데이터는 %s, 이전 데이터는 %s: %s",
+                             name, old_name, restore_error)
+            raise
+    except Exception:
+        try:
+            with engine.begin() as conn:
+                temp.drop(conn, checkfirst=True)
+        except Exception as cleanup_error:   # 연결이 끊긴 상태면 정리도 실패한다 — 원래 오류가 더 중요하다
+            logger.warning("[_replace_mysql_table] 임시 테이블 정리 실패 (%s): %s", temp_name, cleanup_error)
+        raise
+
+
+def _column_names(data: list[dict]) -> list[str]:
+    """전체 행의 키를 처음 나온 순서대로 모읍니다."""
+    return list(dict.fromkeys(k for row in data for k in row))
+
+
+def _infer_col_type(values: list):
     """
-    Python 값으로 SQLAlchemy 컬럼 타입을 추론합니다.
+    한 열의 전체 값으로 SQLAlchemy 컬럼 타입을 추론합니다(None 제외).
     PostgreSQL / MySQL save_db 양쪽에서 공통 사용합니다.
     """
-    if isinstance(value, bool):   # bool은 int의 서브클래스이므로 먼저 체크
-        return Integer
-    if isinstance(value, int):
-        return BigInteger if value > 2_147_483_647 else Integer
-    if isinstance(value, float):
-        return Float
-    return Text
+    present = [v for v in values if v is not None]
+    if not present or not all(isinstance(v, (int, float)) for v in present):   # bool은 int에 포함
+        return Text
+    if any(isinstance(v, float) for v in present):
+        lossy = any(isinstance(v, int) and abs(v) > DOUBLE_EXACT_INT_MAX for v in present)
+        return Text if lossy else Double
+    if any(not -INT64_MAX - 1 <= v <= INT64_MAX for v in present):
+        return Text
+    return BigInteger if any(abs(v) > INT32_MAX for v in present) else Integer
+
+
+def _to_sql_value(value, col_type):
+    """드라이버가 받지 못하는 값을 바꿉니다: dict·list는 JSON 문자열, 숫자 열의 bool은 0/1."""
+    if isinstance(value, (dict, list)):
+        return json.dumps(value, ensure_ascii=False)
+    if isinstance(value, bool) and col_type is not Text:
+        return int(value)
+    return value
 
 
 # ══════════════════════════════════════════════════════
@@ -352,6 +424,39 @@ def _check_db_table_exists(db_info: dict) -> bool:
         if _is_connection_error(e):
             raise DBConnectionError(f"{db_env} DB 연결 오류로 테이블 존재를 확인하지 못했습니다: {e}") from e
         return False
+
+
+def find_missing_columns(db_info: dict, data: list[dict]) -> list[str]:
+    """
+    이어 쓰려는 SQL 테이블에 없는 데이터 열 이름을 반환합니다.
+    테이블이 없거나 MongoDB면 빈 목록입니다.
+
+    Raises:
+        DBConnectionError: 연결 문제로 확인하지 못했을 때.
+    """
+    db_env = db_info.get("db_env", "")
+    if db_env == "MongoDB" or not _check_db_table_exists(db_info):
+        return []
+
+    engine = None
+    try:
+        engine = create_engine(
+            _build_sql_url(db_info), pool_pre_ping=True,
+            connect_args={"connect_timeout": DB_CONNECT_TIMEOUT_SECONDS},
+        )
+        schema  = db_info.get("schema") if db_env == "PostgreSQL" else None
+        columns = inspect(engine).get_columns(db_info["save_data_nm"], schema=schema)
+    except Exception as e:
+        if _is_connection_error(e):
+            raise DBConnectionError(f"{db_env} DB 연결 오류로 테이블 열을 확인하지 못했습니다: {e}") from e
+        raise
+    finally:
+        if engine is not None:
+            engine.dispose()
+
+    fold     = str.lower if db_env == "MySQL" else str   # MySQL 열 이름은 대소문자를 구분하지 않는다
+    existing = {fold(c["name"]) for c in columns}
+    return [k for k in _column_names(data) if fold(k) not in existing]
 
 
 def read_db_data(db_info: dict, query: str) -> list[dict]:

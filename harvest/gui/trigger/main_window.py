@@ -38,6 +38,10 @@ class TrayManagerTriggers:
 class MainWindowTriggersSingle:
     """MainWindowSingle의 페이지 전환·워커·종료 메서드"""
 
+    # 워커를 띄운 뒤 완료 후처리(모달 포함)가 끝날 때까지 True — QThread.isRunning()은
+    # finished 슬롯·모달 시점을 구분하지 못한다
+    _busy = False
+
     def _reload_stats_if_needed(self, stack_idx: int) -> None:
         if stack_idx == NAV_STATS:
             self.stats_page.reload()
@@ -98,7 +102,7 @@ class MainWindowTriggersSingle:
             cfg["extract"]["schedule_save_type"] = schedule_meta["schedule_save_type"]
         cfg.setdefault("job", "스케줄 실행")
 
-        if self._worker and self._worker.isRunning():
+        if self._busy:
             self._pending_queue.append(cfg)
             queue_pos = len(self._pending_queue)
             self.log_manager.append_log(
@@ -198,6 +202,12 @@ class MainWindowTriggersSingle:
         )
         return ("warn" if problems else "ok"), problems
 
+    def _log_post_process_error(self, error: Exception) -> tuple:
+        """수집 후처리 실패를 남기고 _finish_collected()와 같은 형태의 판정을 돌려준다."""
+        logger.error("[main_window] 수집 후처리 실패", exc_info=error)
+        self.log_manager.append_log("err", f"수집 후처리 실패 — 정제·저장이 빠졌을 수 있음: {error}")
+        return "err", ["후처리 실패"]
+
     def _run_auto_save(self, task: dict, monitor_page, *, use_fixed_rules: bool,
                        silent: bool, open_save_path: bool) -> list:
         """자동 저장이 켜져 있으면 (필요 시 정제 후) 저장하고, 생긴 문제 이름 목록을 반환한다.
@@ -244,7 +254,19 @@ class MainWindowTriggersSingle:
             problems.append("저장 실패")
         return problems
 
+    def _queue_if_busy(self, cfg: dict) -> bool:
+        """앞선 수집이 끝나지 않았으면 cfg를 대기 큐 맨 앞에 넣고 True — 실행 중인 워커를 교체하지 않는다."""
+        if not self._busy:
+            return False
+        # 맨 앞에 넣어야 순차 실행의 첫 작업이 나머지보다 먼저 돈다
+        self._pending_queue.insert(0, deepcopy(cfg))
+        label = cfg.get("task_nm") or cfg.get("title") or cfg.get("seq_no")
+        self.log_manager.append_log("info", f"[{cfg.get('job')}] '{label}' 대기 등록 — 실행 중인 작업 뒤에 시작")
+        return True
+
     def _launch_worker(self, cfg: dict, job_name="실행"):
+        if self._queue_if_busy(cfg):
+            return
         self._log_task_defined(cfg)
         # 수동 실행 경로는 기존과 동일하게 기존 워커를 중단하고 교체
         _stop_worker_if_running(self._worker)
@@ -254,6 +276,7 @@ class MainWindowTriggersSingle:
         self._worker.new_row.connect(self.monitor_page._add_realtime_row)
         self._worker.log_message.connect(self.log_manager.append_log)
         self._worker.finished.connect(self._on_finished)
+        self._busy = True
         self._worker.start()
         self.schedule_page.mark_running(cfg.get("task_nm"))
         self.global_toolbar.set_running(True)
@@ -265,7 +288,7 @@ class MainWindowTriggersSingle:
         큐가 비어 있으면 아무것도 하지 않습니다.
         _on_finished() 말미에서 호출됩니다.
         """
-        if not self._pending_queue:
+        if self._busy or not self._pending_queue:
             return
         next_cfg = self._pending_queue.pop(0)
 
@@ -305,6 +328,14 @@ class MainWindowTriggersSingle:
         if self.sender() is not self._worker:
             return
 
+        try:
+            self._handle_finished(task, summary)
+        finally:
+            # 후처리가 예외로 끊겨도 대기 큐는 이어 간다
+            self._busy = False
+            self._consume_pending_queue()
+
+    def _handle_finished(self, task: dict, summary: dict):
         self.global_toolbar.set_running(False)
         self.dashboard.set_running(False)
 
@@ -312,7 +343,7 @@ class MainWindowTriggersSingle:
             self._log_interrupted(summary)
             self._rearm_stopped_schedule(task)
             self.dashboard._update_step_ui(0)
-            # 중단은 _stop_crawl()에서 큐를 이미 비웠으므로 큐 소비 불필요
+            # _stop_crawl()이 큐를 비웠으므로 남은 작업은 중지 이후에 요청된 것이다
             return
 
         # 모달 허용 여부는 job 라벨이 아니라 실행 성격(task_nm/batch_meta.total)으로
@@ -343,7 +374,6 @@ class MainWindowTriggersSingle:
             self._run_levels.append("err")
             self._mark_schedule_done(task, total=summary.get("total", 0))
             self._log_collection_done()
-            self._consume_pending_queue()
             return
 
         if summary.get("total", 0) == 0:
@@ -380,20 +410,22 @@ class MainWindowTriggersSingle:
             self._mark_schedule_done(task, total=0)
             # 결과 없어도 대기 큐 소비는 계속 진행
             self._log_collection_done()
-            self._consume_pending_queue()
             return
 
         self.dashboard.mark_result_displayed()
-        self.monitor_page.preprocess(task)
-        self.stats_page.reload()
 
         # 정제 규칙 강제 적용 여부는 모달 판정과 무관한 별개 축이므로 is_unattended를
         # 재사용하지 않는다(단일 레이아웃은 job이 이 둘뿐이라 현재는 값이 같지만, 개념을
         # 명확히 분리해 둔다).
-        level, problems = self._finish_collected(
-            task, summary, self.monitor_page,
-            use_fixed_rules=task.get("job") == "스케줄 실행", silent=is_unattended,
-        )
+        try:
+            self.monitor_page.preprocess(task)
+            level, problems = self._finish_collected(
+                task, summary, self.monitor_page,
+                use_fixed_rules=task.get("job") == "스케줄 실행", silent=is_unattended,
+            )
+            self.stats_page.reload()
+        except Exception as e:
+            level, problems = self._log_post_process_error(e)
         self._run_levels.append(level)
 
         self.dashboard._update_step_ui(0)
@@ -405,7 +437,6 @@ class MainWindowTriggersSingle:
             self.monitor_page.tab_widget.setCurrentIndex(0)
 
         self._log_collection_done(problems)
-        self._consume_pending_queue()
 
     def closeEvent(self, event):
         # tray_icon.isVisible()만으로는 부족하다 — 트레이 데몬이 없는 환경(WSL 등)에서도
@@ -460,8 +491,8 @@ class MainWindowTriggersSingle:
 # self.dashboard/self.monitor_page가 항상 "활성 번들"의 페이지를 가리키도록
 # MainWindowMulti._activate_blueprint()가 유지하므로 참조가 안전합니다.
 #
-# _build_task()/_on_finished()는 위 MainWindowTriggersSingle의 단일 수집용
-# 해당 로직(GlobalToolbarTriggers._actual_start()/_on_finished())을
+# _build_task()/_handle_finished()는 위 MainWindowTriggersSingle의 단일 수집용
+# 해당 로직(GlobalToolbarTriggers._actual_start()/_handle_finished())을
 # seq_no 인자화해 옮긴 것이므로, 그쪽을 수정하면 여기도 함께 확인해야 합니다.
 
 BATCH_JOB = "전체 수집"
@@ -509,7 +540,7 @@ class MainWindowTriggersMulti(MainWindowTriggersSingle):
         for i, t in enumerate(tasks):
             t["batch_meta"] = {"index": i, "total": len(tasks)}
 
-        if self._worker and self._worker.isRunning():
+        if self._busy:
             # 실행 중 요청 — 진행 중 작업을 죽이지 않고 뒤에 순차 대기
             self._pending_queue.extend(tasks)
             self.log_manager.append_log(
@@ -551,6 +582,8 @@ class MainWindowTriggersMulti(MainWindowTriggersSingle):
 
     # ── 워커 기동 (번들 라우팅) ────────────────────────
     def _launch_worker(self, cfg: dict, job_name="실행"):
+        if self._queue_if_busy(cfg):
+            return
         self._log_task_defined(cfg)
         _stop_worker_if_running(self._worker)
 
@@ -567,6 +600,7 @@ class MainWindowTriggersMulti(MainWindowTriggersSingle):
         self._worker.new_row.connect(mon._add_realtime_row)
         self._worker.log_message.connect(self.log_manager.append_log)
         self._worker.finished.connect(self._on_finished)
+        self._busy = True
         self._worker.start()
         self.schedule_page.mark_running(cfg.get("task_nm"))
 
@@ -576,7 +610,7 @@ class MainWindowTriggersMulti(MainWindowTriggersSingle):
 
     # ── 대기 큐 소비 (전체 수집/스케줄 공용) ────────────
     def _consume_pending_queue(self):
-        if not self._pending_queue:
+        if self._busy or not self._pending_queue:
             return
         next_cfg = self._pending_queue.pop(0)
 
@@ -610,11 +644,7 @@ class MainWindowTriggersMulti(MainWindowTriggersSingle):
             self._batch_outcome_counts = None
 
     # ── 완료 처리 (번들 라우팅) ────────────────────────
-    def _on_finished(self, task: dict, summary: dict):
-        # 늦게 도착한 이전 워커의 finished 신호 무시 (단일과 동일한 가드)
-        if self.sender() is not self._worker:
-            return
-
+    def _handle_finished(self, task: dict, summary: dict):
         seq_no = task.get("seq_no")
         bundle = self._get_or_create_bundle(seq_no)
         dash, mon = bundle.dashboard, bundle.monitor_page
@@ -628,7 +658,7 @@ class MainWindowTriggersMulti(MainWindowTriggersSingle):
             self._rearm_stopped_schedule(task)
             dash._update_step_ui(0)
             self._broadcast_blueprint_status(seq_no, "idle")
-            # 중단은 _stop_crawl()에서 큐를 이미 비웠으므로 큐 소비 불필요
+            # _stop_crawl()이 큐를 비웠으므로 남은 작업은 중지 이후에 요청된 것이다
             return
 
         # 모달 허용 여부는 job 라벨이 아니라 실행 성격(task_nm/batch_meta.total)으로
@@ -667,7 +697,6 @@ class MainWindowTriggersMulti(MainWindowTriggersSingle):
             self._run_levels.append("err")
             self._mark_schedule_done(task, total=summary.get("total", 0))
             self._log_collection_done()
-            self._consume_pending_queue()
             return
 
         if summary.get("total", 0) == 0:
@@ -702,18 +731,19 @@ class MainWindowTriggersMulti(MainWindowTriggersSingle):
             self._run_levels.append("err")
             self._mark_schedule_done(task, total=0)
             self._log_collection_done()
-            self._consume_pending_queue()
             return
 
         dash.mark_result_displayed()
-        mon.preprocess(task)
-        self.stats_page.reload()
-
-        level, problems = self._finish_collected(
-            task, summary, mon,
-            use_fixed_rules=use_fixed_refine_rules, silent=is_unattended,
-            open_save_path=task.get("job") != SELECT_JOB,
-        )
+        try:
+            mon.preprocess(task)
+            level, problems = self._finish_collected(
+                task, summary, mon,
+                use_fixed_rules=use_fixed_refine_rules, silent=is_unattended,
+                open_save_path=task.get("job") != SELECT_JOB,
+            )
+            self.stats_page.reload()
+        except Exception as e:
+            level, problems = self._log_post_process_error(e)
         self._run_levels.append(level)
         if level == "err":
             self._broadcast_blueprint_status(seq_no, "failed")
@@ -734,7 +764,6 @@ class MainWindowTriggersMulti(MainWindowTriggersSingle):
             self._show_monitor_for(BlueprintStorage().list_seq_nos()[0])
 
         self._log_collection_done(problems)
-        self._consume_pending_queue()
 
     def _show_monitor_for(self, seq_no) -> None:
         """해당 블루프린트를 활성화하고 데이터 정제(nav 1) 화면을 표시합니다."""

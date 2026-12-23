@@ -68,9 +68,10 @@ def _next_run(after: datetime, iv_key: str, exec_str: str) -> datetime | None:
 class SchedulerPageTriggers:
     """SchedulerPage의 스케줄 등록·수정·삭제·실행·타이머 메서드"""
 
-    # QTimer.start()는 C int(최대 2,147,483,647ms ≈ 24.8일)를 받으므로,
-    # 이보다 긴 대기는 이 단위로 쪼개어 재등록한다 (월간 주기=30일 등에서 OverflowError 방지).
-    _MAX_TIMER_MS = 7 * 24 * 60 * 60 * 1000
+    # 긴 대기는 이 단위로 쪼개어 남은 시간을 다시 계산한다 — QTimer의 5% 오차와
+    # PC 절전으로 인한 지연이 이 길이 안으로 줄고, C int 한도(≈24.8일)도 넘지 않는다.
+    _MAX_TIMER_MS = 60 * 1000
+    _EARLY_FIRE_TOLERANCE_S = 1
 
     # Interval 콤보 인덱스 -> 해당 주기의 시·분·초 콤보 키 접두어(sched_info_dict의 "{접두어}_h/_m/_s")
     _TIME_WIDGET_PREFIX = {1: "d", 2: "w", 3: "m", 4: "dat"}
@@ -349,13 +350,20 @@ class SchedulerPageTriggers:
         ms = max(0, int((run_at - datetime.now()).total_seconds() * 1000))
         t  = QTimer(self)
         t.setSingleShot(True)
-        if ms > self._MAX_TIMER_MS:
-            t.timeout.connect(lambda n=name: self._register_timer(n))
-            t.start(self._MAX_TIMER_MS)
-        else:
-            t.timeout.connect(lambda n=name: self._run_now(n))
-            t.start(ms)
+        t.timeout.connect(lambda n=name: self._on_timer(n))
+        t.start(min(ms, self._MAX_TIMER_MS))
         self._timers[name] = t
+
+    def _on_timer(self, name):
+        """남은 시간이 있으면(분할 대기·이른 만료) 다시 예약하고, 아니면 실행한다."""
+        s = self._find_schedule(name)
+        if s is None:
+            return
+        run_at = s["schedule"]["run_at"]
+        if run_at and (run_at - datetime.now()).total_seconds() > self._EARLY_FIRE_TOLERANCE_S:
+            self._register_timer(name)
+        else:
+            self._run_now(name)
 
     def _update_countdown(self):
         """1초마다 Next Task 라벨 + Next Runtime 컬럼 갱신"""

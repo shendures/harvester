@@ -4,6 +4,7 @@ DataCrawler v2.0  —  PyQt6
 """
 
 import ctypes
+import logging
 import sys
 from typing import NoReturn
 
@@ -15,6 +16,8 @@ from harvest.core import conf
 from harvest.core import utility
 from harvest.gui.layout import MainWindowSingle, theme
 from harvest.gui.style import SpinArrowProxyStyle
+
+logger = logging.getLogger(__name__)
 
 APP_ID = 'my.scrapy.collector.v0_8'
 ICON_FILENAME = "combine-harvester.ico"
@@ -107,6 +110,18 @@ def create_main_window():
     return MainWindowSingle()
 
 
+def install_excepthook(report) -> None:
+    """미포착 예외를 로그로 남긴다 — 기본 훅이면 PyQt6가 슬롯 예외 하나에 앱 전체를 종료한다.
+
+    report: (level, message)를 받는 로그 뷰어 연결(작업 스레드에서 불려도 되는 시그널 emit).
+    """
+    def _report_uncaught(exc_type, exc, traceback):
+        logger.error("미포착 예외", exc_info=(exc_type, exc, traceback))
+        report("err", f"내부 오류 — {exc_type.__name__}: {exc} (일부 처리가 빠졌을 수 있음)")
+
+    sys.excepthook = _report_uncaught
+
+
 def main():
     set_windows_app_id()
     app = QApplication(sys.argv)
@@ -123,6 +138,7 @@ def main():
 
     # 창 생성 이전에 conf.py에서 쌓인 경고/오류를 로그 뷰어로 한꺼번에 전달한다.
     conf.set_error_reporter(win.log_manager.report.emit)
+    install_excepthook(win.log_manager.report.emit)
     instance_server.newConnection.connect(win.tray_manager.restore_window)
 
     win.show()
