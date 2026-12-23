@@ -91,6 +91,7 @@ class THEME:
             border: 1px solid {self.BORDER_LIGHT}; border-radius: 4px;
             padding: 3px 6px; font-size: 12px;
         }}
+        {self.SPINBOX_ARROW_QSS}
         QCheckBox {{ color: {self.TEXT_SECONDARY}; spacing: 6px; }}
         {self._indicator_qss("QCheckBox::indicator")}
         QSplitter::handle {{
@@ -110,20 +111,42 @@ class THEME:
 
     @property
     def SPINBOX_ARROW_QSS(self) -> str:
-        """화살표 모양·색상 자체는 SpinArrowProxyStyle이 QPainter로 직접 그린다
-        (QSS의 border 기반 삼각형 기법은 이 Qt 버전에서 대각선 모서리를 깎지
-        않고 사각형을 그대로 칠해버려 실제 삼각형이 나오지 않음을 확인했다).
-        이 프로퍼티는 크기만 선언해 서브컨트롤 존재를 "복원"하는 역할만 한다 —
-        bare QWidget 선택자로 감싼 카드 컨테이너(PROXY_CARD_ENABLED_QSS/
-        PROXY_CARD_DISABLED_QSS/card_widget)는 화살표 서브컨트롤에 아무 규칙도
-        없으면 QStyleSheetStyle이 그 서브컨트롤을 아예 그리지 않는 Qt QSS
-        함정이 있어, 크기 선언이 있어야 SpinArrowProxyStyle로 그리기가 위임된다."""
+        """스핀박스 증감 버튼·화살표. 버튼에 QSS를 주면 화살표도 QSS가 그려야 해서
+        SVG 이미지를 쓴다. 셀렉터 없는 카드 QSS 안에서도 적용되도록 카드 QSS가
+        이 조각을 함께 포함한다."""
+        icon = utility.asset_path("icon").replace("\\", "/")
         return f"""
         QSpinBox::up-arrow, QDoubleSpinBox::up-arrow {{
-            width: 8px; height: 8px;
+            image: url("{icon}/spin-up.svg"); width: 8px; height: 8px;
         }}
         QSpinBox::down-arrow, QDoubleSpinBox::down-arrow {{
-            width: 8px; height: 8px;
+            image: url("{icon}/spin-down.svg"); width: 8px; height: 8px;
+        }}
+        QSpinBox::up-arrow:disabled, QDoubleSpinBox::up-arrow:disabled,
+        QSpinBox::up-arrow:off, QDoubleSpinBox::up-arrow:off {{
+            image: url("{icon}/spin-up-off.svg");
+        }}
+        QSpinBox::down-arrow:disabled, QDoubleSpinBox::down-arrow:disabled,
+        QSpinBox::down-arrow:off, QDoubleSpinBox::down-arrow:off {{
+            image: url("{icon}/spin-down-off.svg");
+        }}
+        /* 네이티브 버튼은 각진 모서리가 둥근 테두리를 덮으므로 테두리 안쪽에 맞춰 그린다 */
+        QSpinBox::up-button, QDoubleSpinBox::up-button,
+        QSpinBox::down-button, QDoubleSpinBox::down-button {{
+            subcontrol-origin: border; width: 16px; background: transparent;
+            border: none; border-left: 1px solid {self.BORDER};
+        }}
+        QSpinBox::up-button, QDoubleSpinBox::up-button {{
+            subcontrol-position: top right; margin: 1px 1px 0 0;
+            border-bottom: 1px solid {self.BORDER}; border-top-right-radius: 7px;
+        }}
+        QSpinBox::down-button, QDoubleSpinBox::down-button {{
+            subcontrol-position: bottom right; margin: 0 1px 1px 0;
+            border-bottom-right-radius: 7px;
+        }}
+        QSpinBox::up-button:hover, QDoubleSpinBox::up-button:hover,
+        QSpinBox::down-button:hover, QDoubleSpinBox::down-button:hover {{
+            background: {self.BG_HOVER};
         }}
         """
 
