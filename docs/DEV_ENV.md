@@ -37,6 +37,7 @@
 WSL 개발 환경 주의:
 - WSL2에서 Windows에 설치된 DB로 접속하는 방법(게이트웨이 IP, 방화벽, 바인드 주소)은 개인 학습 노트 `docs/study/study_wsl_db_connect.md`에 정리돼 있다(git 미추적).
 - `database.ini`는 git 미추적이라 클론마다 따로 있다. 같은 PC의 Windows 클론에서 WSL의 DB를 읽으려면(`create-request-info.ps1`, `build-exe.ps1`) `[PostgreSQL]`의 host·port를 그 DB에 맞추고 WSL과 PostgreSQL을 켜 둔다. 다른 값이면 오류 없이 다른 DB의 블루프린트로 `request_info.json`이 만들어질 수 있다. 앱은 `[PostgreSQL]` 섹션만 읽는다.
+- `tb_blueprint`에는 `use_keyword` 컬럼이 있어야 블루프린트 조회가 성공한다. 저장소에는 DDL 파일이 없으므로, 컬럼이 없는 DB에는 다음을 한 번 실행한다: `ALTER TABLE tb_blueprint ADD COLUMN IF NOT EXISTS use_keyword BOOLEAN NOT NULL DEFAULT FALSE;`
 - WSL 네이티브 경로의 `.venv`는 이미 WSL용이다. 같은 클론에서 Windows 빌드용 가상환경을 만들지 않는다. Windows 빌드는 `/mnt/c`·`/mnt/d` 같은 Windows 경로의 별도 클론이나 다른 이름(`.venv-win`)의 가상환경에서 한다.
 
 ## 실행
@@ -50,7 +51,7 @@ python main.py --single   # 단일 화면 강제(블루프린트가 1개일 때�
 - 플래그가 블루프린트 개수와 모순되면 안내 메시지를 출력하고 종료 코드 1로 즉시 중단한다.
 - 디스플레이가 없는 환경(WSL 등)에서는 `QT_QPA_PLATFORM=offscreen python main.py`로 기동 여부만 확인한다. 예외 없이 이벤트 루프에 진입하면 정상이다.
 - 루트의 `main.py`는 `freeze_support()`를 호출하고 `harvest/app.py`의 `main()`을 실행하는 얇은 진입점이다. 개발 중 `harvest` 패키지는 저장소 루트에서 실행할 때만 import된다.
-- 블루프린트 도구는 저장소 루트에서 모듈로 실행한다: `python -m harvest.config.create_request_info`(DB 접속 필요). `python harvest/config/<파일>.py`처럼 파일로 직접 실행하면 `harvest` import가 실패한다. 래퍼 실행 파일은 `scripts/create-request-info.sh`(WSL/Linux)와 `scripts/create-request-info.ps1`(Windows PowerShell)이며, 어느 폴더에서 실행해도 되고 `request_info.json`을 덮어쓴다. 인터프리터는 환경 변수 `PYTHON`(선택)으로 지정하며, 없으면 `.sh`는 `.venv/bin/python` 다음 `python3`, `.ps1`은 `.venv`·`.venv-win`·PATH 순으로 찾는다.
+- 블루프린트 도구는 저장소 루트에서 모듈로 실행한다: `python -m harvest.config.create_request_info`(DB 접속 필요). `python harvest/config/<파일>.py`처럼 파일로 직접 실행하면 `harvest` import가 실패한다. 래퍼 실행 파일은 `scripts/create-request-info.sh`(WSL/Linux)와 `scripts/create-request-info.ps1`(Windows PowerShell)이며, 어느 폴더에서 실행해도 되고 `request_info.json`을 덮어쓴다. 통계 이력도 초기화하므로(`*.reset`으로 1세대 보관, 되돌리려면 이름을 원래대로) 앱을 끄고 실행한다. 인터프리터는 환경 변수 `PYTHON`(선택)으로 지정하며, 없으면 `.sh`는 `.venv/bin/python` 다음 `python3`, `.ps1`은 `.venv`·`.venv-win`·PATH 순으로 찾는다.
 - 같은 사용자가 이미 앱을 실행 중이면 `QLocalServer`가 두 번째 실행을 막는다.
 - 개발 실행(`.py`)에서 `request_info.json`과 플러그인은 `harvest/config/`를 그대로 읽고 쓴다(사본을 만들지 않는다). 수집 이력(`stats_history.json.gz`)도 같은 `harvest/config/`에 쓴다. exe는 `%LOCALAPPDATA%\<AppName>\`을 쓰며 최초 실행 때 `request_info.json`과 플러그인 폴더가 그 위치로 복사된다.
 
