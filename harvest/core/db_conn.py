@@ -198,7 +198,8 @@ def _check_db_connect_info(db_info: dict) -> tuple[bool, str]:
     실제 데이터베이스에 연결을 시도하여 정보가 유효한지 검증합니다.
 
     연결 조건:
-        SQL 계열 (PostgreSQL, MySQL) : db_env, host, port, database, schema, user, password
+        PostgreSQL                   : db_env, host, port, database, schema, user, password
+        MySQL                        : db_env, host, port, database, user, password
         비SQL 계열 (MongoDB)          : db_env, host, port, database
 
     Returns:
@@ -216,6 +217,9 @@ def _check_db_connect_info(db_info: dict) -> tuple[bool, str]:
     SQL_REQUIRED   = ["db_env", "host", "port", "database", "schema", "user", "password"]
     NOSQL_REQUIRED = ["db_env", "host", "port", "database"]
     required_fields = SQL_REQUIRED if db_env in ("PostgreSQL", "MySQL") else NOSQL_REQUIRED
+
+    if db_env == "MySQL":          # MySQL의 schema는 database와 같아 따로 받지 않는다
+        required_fields = [f for f in SQL_REQUIRED if f != "schema"]
 
     missing = [f for f in required_fields if not str(db_info.get(f, "")).strip()]
     if missing:
@@ -246,8 +250,8 @@ def _check_db_connect_info(db_info: dict) -> tuple[bool, str]:
         else:
             tmp_url = _build_sql_url(db_info)
             connect_args = {"connect_timeout": DB_CONNECT_TIMEOUT_SECONDS}
-            schema = db_info.get("schema", "").strip()
-            if db_env == "PostgreSQL" and schema:
+            schema = db_info.get("schema", "").strip() if db_env == "PostgreSQL" else ""
+            if schema:
                 connect_args["options"] = f'-csearch_path={schema}'
 
             tmp_engine = None
@@ -260,17 +264,12 @@ def _check_db_connect_info(db_info: dict) -> tuple[bool, str]:
                     # search_path 세팅 자체는 잘못된 스키마여도 오류가 발생하지 않으므로
                     # information_schema를 직접 조회하여 스키마 존재 여부를 확인합니다.
                     if schema:
-                        # MySQL에서 스키마(SCHEMA)는 데이터베이스와 동일한 개념이므로
-                        # 라벨을 구분해 안내합니다. information_schema 테이블/컬럼명
-                        # 표기(소문자 vs 대문자)는 각 DB의 관례를 따릅니다.
-                        info_schema_sql, label = (
-                            ("SELECT 1 FROM information_schema.schemata WHERE schema_name = :s", "스키마")
-                            if db_env == "PostgreSQL" else
-                            ("SELECT 1 FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = :s", "스키마(데이터베이스)")
-                        )
-                        row = conn.execute(text(info_schema_sql), {"s": schema}).fetchone()
+                        row = conn.execute(
+                            text("SELECT 1 FROM information_schema.schemata WHERE schema_name = :s"),
+                            {"s": schema},
+                        ).fetchone()
                         if row is None:
-                            return False, f"{label} '{schema}'를 찾을 수 없습니다."
+                            return False, f"스키마 '{schema}'를 찾을 수 없습니다."
 
                 return True, ""
             finally:

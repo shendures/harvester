@@ -927,6 +927,7 @@ class SchedulerPageTriggers:
         _update_sched_dialog_size = _wire_output_mode_toggle(
             dlg=dlg, stack=sched_extract_stack, file_btn=sched_out_file_btn,
             db_btn=sched_out_db_btn, mode_lbl=sched_out_mode_lbl, fmt_combo=sched_fmt_combo,
+            db_type_combo=_sdb_type,
             set_mode=lambda m: setattr(self, "_sched_out_mode", m),
             on_fmt_changed=_sched_toggle_csv_fields,
         )
