@@ -1,4 +1,5 @@
 import os
+import re
 import sys
 import json
 import time
@@ -11,7 +12,7 @@ from harvest.core import customized_settings
 from scrapy.crawler import CrawlerProcess
 from scrapy.utils.project import get_project_settings
 from PyQt6.QtCore import QThread, pyqtSignal
-from harvest.core.conf import DataStore
+from harvest.core.conf import DataStore, get_spider_mode
 import queue as _queue
 
 logger = logging.getLogger(__name__)
@@ -95,10 +96,20 @@ class MultiprocessWorker(QThread):
         method       = (self.task.get("conditions") or {}).get("method") or "GET"
         requested_urls: list[str] = []
         try:
+            callback_url = utility.apply_keywords(callback_url, self.task)
+            self.task = {**self.task, "callback_url": callback_url}  # 자식 스파이더도 같은 URL을 쓴다
             generated_urls = utility.generate_combined_urls(callback_url)
-            if utility.has_page_rule(callback_url):
-                # 전체 페이지 수를 알 수 없으므로 total=0(미정)으로 둔다
-                self._page_patterns = [utility.page_url_regex(u) for u in generated_urls]
+            is_detail = get_spider_mode(self.task) == "detail"
+            if is_detail or utility.has_page_rule(callback_url):
+                # 페이지·상세 URL은 미리 알 수 없으므로 total=0(미정)으로 둔다.
+                # 상세 수집의 목록 URL은 성공하면 결과가 없어 대상에 미리 넣지 않는다(실패만 기록).
+                self._page_patterns = [
+                    utility.page_url_regex(u) if utility.has_page_rule(u) else re.compile(re.escape(u))
+                    for u in generated_urls
+                ]
+                if is_detail:
+                    self._page_patterns.append(
+                        _detail_url_regex((self.task.get("conditions") or {}).get("mainUrl") or ""))
                 url_list       = set()
                 requested_urls = self._paged_urls
                 total          = 0
@@ -107,7 +118,9 @@ class MultiprocessWorker(QThread):
                 requested_urls = list(dict.fromkeys(generated_urls))  # 생성 순서 유지 + 중복 제거
                 total          = len(url_list)
 
-            if self._page_patterns:
+            if is_detail:
+                self.log_message.emit("info", "수집 준비 — 목록에서 찾은 상세 페이지 요청")
+            elif self._page_patterns:
                 self.log_message.emit("info", "수집 준비 — 데이터가 없을 때까지 페이지 요청")
             elif total == 0:
                 logger.warning("[DEBUG][run] generate_combined_urls() 반환값이 비어 있음 — callback_url: %s", callback_url)
@@ -494,6 +507,16 @@ class MultiprocessWorker(QThread):
         self.store.add_session(summary)
         self.store.save_stats_history()
         self.finished.emit(self.task, summary)
+
+
+def _detail_url_regex(main_url: str) -> re.Pattern:
+    """상세 URL 틀(mainUrl)에서 만들어질 수 있는 URL과 일치하는 정규식을 만든다.
+    format()은 틀이 잘못되면 예외를 내 스파이더의 실패 기록까지 막으므로 쓰지 않는다."""
+    parts = [part.replace("{{", "{").replace("}}", "}") for part in main_url.split("{detail_kwd}")]
+    head, *rest = map(re.escape, parts)
+    # 자리가 여러 번이면 format()처럼 모두 같은 값이어야 한다.
+    pattern = head + "".join(("(.*)" if i == 0 else r"\1") + part for i, part in enumerate(rest))
+    return re.compile(pattern, re.DOTALL)
 
 
 def _to_request_record(url: str, method: str) -> dict:

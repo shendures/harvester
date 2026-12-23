@@ -25,6 +25,7 @@ def get_request_settings():
                 'callback_url': None,
                 'conditions': None,
                 'spiders': None,
+                'use_keyword': False,
             }
 
 def get_task_settings():

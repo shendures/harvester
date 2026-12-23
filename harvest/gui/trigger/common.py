@@ -11,7 +11,7 @@ from PyQt6.QtWidgets import (
 )
 from PyQt6.QtCore import Qt, QTimer
 
-from harvest.core import db_conn
+from harvest.core import db_conn, utility
 from harvest.core.conf import DataStore
 from harvest.gui.style import THEME, Parts, Divider, TagButton, BoundNoticeSpinBox, BoundNoticeDoubleSpinBox
 from harvest.core.preprocess import DEFAULT_RULES, custom_rule_exists
@@ -429,6 +429,98 @@ def _log(widget, level: str, message: str) -> None:
     lm = _get_log_manager(widget)
     if lm is not None:
         lm.append_log(level, message)
+
+
+# 툴바의 선택자 없는 border-bottom이 포커스 테두리 하단을 덮지 않게 한다.
+_FOCUS_BORDER_QSS = f"QLineEdit:focus {{ border: 1px solid {ACCENT}; }}"
+
+
+def _build_keyword_field(blueprint: dict) -> tuple:
+    """"키워드 설정" 입력 위젯을 만들어 (위젯, {자리 번호: QLineEdit})를 반환한다. 단일의
+    "키워드 설정" 다이얼로그와 다중의 "⚙" 다이얼로그가 함께 쓴다."""
+    box = QWidget()
+    layout = QVBoxLayout(box)
+    layout.setContentsMargins(0, 0, 0, 0)
+    layout.setSpacing(8)
+    slots = utility.keyword_slots(blueprint.get("callback_url"))
+    edits = {}
+    for number in slots:
+        name = _keyword_name(blueprint.get("callback_url"), number)
+        layout.addWidget(parts.make_label(name, TEXT_SECONDARY, 12))
+        edits[number] = _build_keyword_edit(blueprint, number)
+        layout.addWidget(edits[number])
+    if not slots:
+        notice = parts.make_label(
+            "수집 URL에 ${input1} 자리가 없어 키워드가 적용되지 않습니다.", AMBER, 11)
+        notice.setWordWrap(True)
+        layout.addWidget(notice)
+    return box, edits
+
+
+def _keyword_name(url: str, number: str) -> str:
+    """자리의 표시 이름 — URL에 적은 설명, 없으면 "키워드"(여럿이면 번호를 붙인다)."""
+    default = f"키워드 {number}" if len(utility.keyword_slots(url)) > 1 else "키워드"
+    return utility.keyword_labels(url).get(number, default)
+
+
+def _build_keyword_edit(blueprint: dict, number: str) -> QLineEdit:
+    """자리 번호 하나의 저장값을 채운 입력칸을 만든다."""
+    saved = blueprint.get("keywords")
+    words = saved.get(number) if isinstance(saved, dict) else None
+    edit = QLineEdit(", ".join(words or []))
+    url = blueprint.get("callback_url")
+    label = utility.keyword_labels(url).get(number)
+    edit.setPlaceholderText(f"{label} 키워드를 입력하세요" if label else "키워드를 입력하세요")
+    name = _keyword_name(url, number)
+    edit.setAccessibleName(name)
+    edit.setToolTip(name)
+    edit.setStyleSheet(_FOCUS_BORDER_QSS)
+    return edit
+
+
+def _read_keywords(edits: dict) -> dict:
+    """{자리 번호: QLineEdit}를 저장 형식 {자리 번호: 키워드 목록}으로 바꾼다(쉼표 구분, 빈 항목 제외)."""
+    return {number: [word.strip() for word in edit.text().split(",") if word.strip()]
+            for number, edit in edits.items()}
+
+
+_KEYWORD_WARNING_TITLE = "키워드 설정 확인"
+
+
+def _missing_keyword_message(url: str, keywords) -> str | None:
+    """URL의 키워드 자리 중 값이 빈 칸을 알리는 문구를 만든다. 모두 채워졌으면 None."""
+    slots = utility.keyword_slots(url)
+    saved = keywords if isinstance(keywords, dict) else {}
+    missing = [_keyword_name(url, number)
+               for number in slots if not any(saved.get(number) or [])]
+    return f"다음 항목을 입력해 주세요: {', '.join(missing)}" if missing else None
+
+
+def _warn_empty_keyword_fields(parent, url: str, edits: dict) -> bool:
+    """키워드 창의 "적용"용 — 빈 칸이 있으면 경고를 띄우고 True를 반환한다."""
+    message = _missing_keyword_message(url, _read_keywords(edits))
+    if message:
+        _show_message_dialog(parent, _KEYWORD_WARNING_TITLE, message)
+    return message is not None
+
+
+def _warn_missing_keyword(parent, blueprints: list) -> bool:
+    """수집 시작 전 검사 — 키워드가 비었거나 자리 표기가 잘못된 대상이 있으면
+    첫 대상의 경고를 띄우고 True를 반환한다."""
+    for blueprint in blueprints:
+        url = blueprint.get("callback_url") or ""
+        message = _missing_keyword_message(url, blueprint.get("keywords"))
+        if message is None:
+            try:
+                utility.apply_keywords(url, blueprint)
+                continue
+            except ValueError as error:
+                message = str(error)
+        if len(blueprints) > 1:
+            message = f"[{blueprint.get('title')}] {message}"
+        _show_message_dialog(parent, _KEYWORD_WARNING_TITLE, message)
+        return True
+    return False
 
 
 def _build_collect_settings_fields(defaults: dict, *, single_row: bool = False,

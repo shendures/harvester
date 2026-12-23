@@ -10,6 +10,9 @@ from harvest.core.conf import BlueprintStorage
 from .common import (
     store, ACCENT, ACCENT_HOVER, _apply_task_settings, _reset_pages,
     _after_delay_unless_cancelled, _log as _log_common, _stop_btn_qss,
+    parts, TEXT_PRIMARY, _build_modal_dialog, _build_dialog_button_row,
+    _build_keyword_field, _read_keywords,
+    _warn_empty_keyword_fields, _warn_missing_keyword,
 )
 
 
@@ -28,9 +31,41 @@ class GlobalToolbarTriggers:
             return
         self.monitor_page._open_output_settings_dialog()
 
+    def _open_keyword_settings(self):
+        """키워드 설정 버튼 클릭 — 입력한 키워드를 활성 블루프린트에 저장한다."""
+        blueprint = BlueprintStorage().read()
+        dlg, vl = _build_modal_dialog(self, "키워드 설정", 500, spacing=10)
+        vl.addWidget(parts.make_label("키워드 설정", TEXT_PRIMARY, 13, True))
+        field, edits = _build_keyword_field(blueprint)
+        vl.addWidget(field)
+
+        def _apply():
+            if _warn_empty_keyword_fields(dlg, blueprint.get("callback_url"), edits):
+                return
+            BlueprintStorage().update_settings(blueprint.get("seq_no"), keywords=_read_keywords(edits))
+            dlg.accept()
+
+        apply_btn = parts.action_btn("적용")
+        apply_btn.clicked.connect(_apply)
+        cancel_btn = parts.outline_btn("취소")
+        cancel_btn.clicked.connect(dlg.reject)
+        vl.addLayout(_build_dialog_button_row(apply_btn, cancel_btn))
+        dlg.adjustSize()
+        dlg.exec()
+
+    def _save_inline_keyword(self):
+        """URL 옆 키워드 입력칸의 값을 활성 블루프린트에 저장한다."""
+        if self._keyword_edits:
+            BlueprintStorage().update_settings(
+                BlueprintStorage().read().get("seq_no"), keywords=_read_keywords(self._keyword_edits))
+
     def _toggle_run(self):
         """시작/중지 버튼 클릭 시 호출"""
         if not self._running:
+            # 이전 수집 결과를 지우기 전에 검사한다.
+            self._save_inline_keyword()
+            if _warn_missing_keyword(self, [BlueprintStorage().read()]):
+                return
             self._start_cancelled = False
 
             self._set_step_ui(0)

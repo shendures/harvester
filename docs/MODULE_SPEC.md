@@ -98,7 +98,7 @@ QWidget 트리 구성만 담당(동작 로직 없음), 같은 이름의 `harvest
 | `scheduler.py` | `SchedulerPageTriggers` | 스케줄 등록/수정, QTimer 카운트다운, `schedules.json` 영속화 |
 | `session.py` | `SessionSettingsPageTriggers` | 프록시 추가/삭제/Import, 병렬 헬스체크 |
 | `statistics.py` | `StatisticsPageTriggers` | KPI·분포·세션 이력 재계산, 신뢰구간·회차별 패턴 기반 수집 상태 평가(`evaluate`, 판정은 최근 5회 수집 창). 블루프린트 검증 `engine.validate_blueprint_conditions()`를 호출하는 유일한 GUI 모듈 |
-| `toolbar.py` | `GlobalToolbarTriggers` | 시작/중지 흐름, 수집설정 영속화 후 실행 요청 |
+| `toolbar.py` | `GlobalToolbarTriggers` | 시작/중지 흐름, 수집설정 영속화 후 실행 요청, 단일의 URL 옆 키워드 입력칸 저장과 키워드 설정 다이얼로그(다중은 `monitor.py`의 "⚙" 다이얼로그, 입력 위젯은 `common.py` `_build_keyword_field()` 공용) |
 
 **의존**: `harvest/gui/style.py`, `harvest/core/conf.py`, `harvest/crawler/worker.py`(main_window만), `harvest/crawler/engine.py`(statistics만)·`harvest/core/db_conn.py`·`harvest/core/preprocess.py`(common/monitor 등), `harvest/core/customized_settings.py`·`harvest/core/utility.py`(monitor·scheduler).
 **피의존**: `harvest/gui/layout/*`의 대응 Page 클래스 전부(다중상속).
@@ -233,7 +233,7 @@ PostgreSQL/MySQL/MongoDB 3종을 지원하는 순수 DB 접근 계층입니다(Q
 
 프로젝트 내부 의존성이 전혀 없는 최하위 헬퍼 모음입니다. `resource_path()`/
 `data_dir()`(경로), `asset_path()`(`harvest/assets/`), `config_dir()`(`harvest/config/`), `config_data_dir()`
-(수집 설정을 읽고 쓰는 폴더: exe는 앱 데이터 폴더, 개발은 `config_dir()` 자체), `transform_to_json()`, `generate_combined_urls()`(`${keywords:...}`
+(수집 설정을 읽고 쓰는 폴더: exe는 앱 데이터 폴더, 개발은 `config_dir()` 자체), `transform_to_json()`, `generate_combined_urls()`(`${keywords:...}` `keyword_slots()`는 `${inputN}` 번호를, `keyword_labels()`는 `${inputN:설명}`의 설명을 돌려주고, `apply_keywords()`는 예약 자리 `KEYWORD_SLOT`을 입력 키워드로 바꾸며 `harvest/crawler/worker.py`가 URL 전개 직전에 호출합니다.
 전개), `has_page_rule()`/`build_page_url()`/`page_url_regex()`(`${page:시작:증가}` 처리), `count_field_fill()`, `get_target()`(중첩 데이터 탐색)을 제공합니다.
 
 **의존**: 없음(표준 라이브러리만) · **피의존**: 거의 모든 모듈(`conf`, `engine`, `glean`, `worker`, `main`, `style`, 다수 `harvest/gui/layout/*`·`harvest/gui/trigger/*`).

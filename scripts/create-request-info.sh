@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # DB의 활성 블루프린트(tb_blueprint, active=True)로 harvest/config/request_info.json을 재생성한다.
 # 주의: 기존 request_info.json을 덮어쓰므로 저장된 collect_settings 등 GUI 설정이 사라진다.
+#       통계 이력도 초기화한다(*.reset으로 1세대 보관). 앱을 끄고 실행해야 옛 이력이 다시 저장되지 않는다.
 #
 # 사용법:
 #   ./scripts/create-request-info.sh          # 어느 폴더에서 실행해도 저장소 루트 기준으로 동작
