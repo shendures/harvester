@@ -70,6 +70,7 @@
 | 12-23 | `feature/keyword-settings`(미커밋) | 키워드 설정 수집 | 검색어가 `callback_url`에 고정돼 화면에서 바꿀 수 없었음 | `tb_blueprint.use_keyword` 컬럼 추가, 예약 자리 `${inputN}` 치환(`utility.apply_keywords()`), 단일 URL 옆 입력칸(자리 1개)·"키워드 설정" 버튼(2개 이상)·다중 "⚙" 다이얼로그 섹션, 자리 설명 `${inputN:설명}` 화면 표시 | 치환 assert, offscreen 단일·다중 화면·저장·스케줄·워커 URL 확인. 실제 사이트 수집은 미실행 |
 | 12-23 | `feature/keyword-settings`(미커밋) | 상세 수집 결과 폐기 수정 | 워커가 상세 URL을 목록 URL 집합과 대조해 상세 응답을 모두 버렸음 | `worker.py`가 `conditions.mainUrl` 패턴에 맞는 URL을 도착할 때 대상에 추가 | 패턴·수락 assert, 나라장터 1회 실행 |
 | 12-23 | `feature/keyword-settings`(미커밋) | 설정 재생성 시 통계 이력 초기화 | 수집 대상을 새로 만들어도 이전 대상의 통계가 섞임 | `create_request_info.py`가 대상 1건 이상 저장 뒤 이력 3종을 `*.reset`으로 이동 | 임시 폴더에서 이동·빈 로드·0건·저장 실패 확인. 실제 스크립트 미실행 |
+| 12-23 | `fix/mongodb-empty-auth` | 인증 없는 MongoDB 저장 실패 수정 | 빈 USER·PASSWORD가 `None`으로 저장돼 URI 조립의 `.strip()`에서 저장이 항상 실패하고, 컬렉션 존재 확인도 `False`를 반환 | `_build_mongo_uri`가 `None`을 빈 문자열로 처리 | `None`·키 없음·인증값 URI 확인. 실제 MongoDB 저장 미실행 |
 
 \* 원문에 날짜가 명시되지 않아 최초 감사 기간(2026-07-03~07-04, 다음 명시적 날짜인 PR #10의 2026-07-05 이전)으로 추정한 값입니다.
 

@@ -89,8 +89,8 @@ def _build_mongo_uri(db_info: dict) -> str:
     MongoDB 연결 URI를 조립합니다.
     user / password 가 모두 있을 때만 인증 URI를 사용합니다.
     """
-    user     = db_info.get("user", "").strip()
-    password = db_info.get("password", "").strip()
+    user     = (db_info.get("user") or "").strip()
+    password = (db_info.get("password") or "").strip()
     host     = db_info["host"]
     port     = db_info["port"]
 
