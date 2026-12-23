@@ -84,8 +84,18 @@ def _apply_table_search_filter(table, search_box, count_lbl) -> None:
     count_lbl.setText(f"{visible} rows")
 
 
+def _header_columns(table) -> list:
+    """NO 열을 뺀 테이블 헤더 이름 — 화면에 그려진 열 순서 그대로다."""
+    return [table.horizontalHeaderItem(i).text() for i in range(1, table.columnCount())]
+
+
 class MonitorPageTriggers:
     """MonitorPageSingle의 필터·상세·추출·다이얼로그 메서드"""
+
+    def _result_columns(self, rows=None) -> list:
+        """items에 컬럼 지정이 없으면(root만) 수집 데이터의 키를 컬럼으로 쓴다."""
+        return self._get_result_columns() or list(dict.fromkeys(
+            key for entry in (rows or self._collected_data) if isinstance(entry, dict) for key in entry))
 
     def _add_realtime_row(self, row: dict):
         self._all_rows.append(row)
@@ -93,8 +103,9 @@ class MonitorPageTriggers:
         data = resp.get("data", [])
         if not isinstance(data, list) or not data:
             return
-        columns = self._get_result_columns()
-        if self.result_table.columnCount() == 0:
+        # 뒤 응답에서 처음 나온 필드는 오른쪽에 열을 덧붙인다 — 기존 열 순서는 그대로다
+        columns = list(dict.fromkeys(_header_columns(self.result_table) + self._result_columns(data)))
+        if self.result_table.columnCount() != len(columns) + 1:
             self.result_table.setColumnCount(len(columns) + 1)
             self.result_table.setHorizontalHeaderLabels(["NO"] + columns)
 
@@ -102,7 +113,8 @@ class MonitorPageTriggers:
         for entry in data:
             if not isinstance(entry, dict):
                 continue
-            entry_key = str(tuple(str(entry.get(c, "")) for c in columns))
+            # 없는 필드는 키에서 빼야, 열이 늘어난 뒤에도 앞서 본 행이 중복으로 잡힌다
+            entry_key = str([(c, str(entry[c])) for c in columns if c in entry])
             is_dup = entry_key in self._existing_keys
             is_empty_row = all(
                 entry.get(c) in (None, "", "null", "None")
@@ -444,7 +456,7 @@ class MonitorPageTriggers:
         vl.addWidget(parts.make_label("추출 결과에서 제외할 필드를 선택하세요.", TEXT_MUTED, 11))
         vl.addSpacing(10)
 
-        field_names = self._get_result_columns()
+        field_names = self._result_columns()
         field_buttons: dict[str, TagButton] = {}
 
         container = QWidget()
@@ -489,7 +501,7 @@ class MonitorPageTriggers:
 
     def _populate_refined_table(self, data: list):
         """정제 결과 탭 테이블에 데이터 채우기"""
-        columns = self._get_result_columns()
+        columns = self._result_columns(data)
         if self._refine_rules.get("drop_columns") and self._drop_column_names:
             columns = [c for c in columns if c not in self._drop_column_names]
         self.refined_table.setRowCount(0)
@@ -527,7 +539,7 @@ class MonitorPageTriggers:
         deleted_set      = set(stats.deleted_indices) if stats else set()
         modified_rows_set = set(stats.modified_rows)  if stats else set()
 
-        columns = self._get_result_columns()
+        columns = self._result_columns(raw_data)
         ref_columns = (
             [c for c in columns if c not in self._drop_column_names]
             if self._refine_rules.get("drop_columns") and self._drop_column_names
@@ -699,10 +711,10 @@ class MonitorPageTriggers:
         table_a.itemSelectionChanged.connect(lambda: self._sync_cmp_row_selection(table_a, table_b))
         table_b.itemSelectionChanged.connect(lambda: self._sync_cmp_row_selection(table_b, table_a))
 
-    def _render_detail(self, table, label, row, columns):
+    def _render_detail(self, table, label, row):
         """행 상세 정보를 컬럼별로 렌더링해 label에 표시한다 (_show_detail/_show_refined_detail 공용)."""
         detail_parts = []
-        for col_idx, col_name in enumerate(columns):
+        for col_idx, col_name in enumerate(_header_columns(table)):
             cell = table.item(row, col_idx + 1)
             val = cell.text() if cell else "—"
             detail_parts.append(
@@ -714,10 +726,7 @@ class MonitorPageTriggers:
 
     def _show_refined_detail(self, item):
         """정제 결과 탭 행 클릭 — 상세 표시"""
-        columns = self._get_result_columns()
-        if self._refine_rules.get("drop_columns") and self._drop_column_names:
-            columns = [c for c in columns if c not in self._drop_column_names]
-        self._render_detail(self.refined_table, self.refined_detail_lbl, item.row(), columns)
+        self._render_detail(self.refined_table, self.refined_detail_lbl, item.row())
 
     def _on_current_item_changed(self, current, previous):
         if current is not None:
@@ -729,8 +738,7 @@ class MonitorPageTriggers:
             self._show_refined_detail(current)
 
     def _show_detail(self, item):
-        columns = self._get_result_columns()
-        self._render_detail(self.result_table, self.detail_lbl, item.row(), columns)
+        self._render_detail(self.result_table, self.detail_lbl, item.row())
 
     def _open_output_settings_dialog(self, *, collect: dict = None, auth_page=None):
         """출력 대상 / 상세 설정(인라인) / AUTO SAVE Dialog.

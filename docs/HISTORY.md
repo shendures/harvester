@@ -71,6 +71,7 @@
 | 12-23 | `feature/keyword-settings`(미커밋) | 상세 수집 결과 폐기 수정 | 워커가 상세 URL을 목록 URL 집합과 대조해 상세 응답을 모두 버렸음 | `worker.py`가 `conditions.mainUrl` 패턴에 맞는 URL을 도착할 때 대상에 추가 | 패턴·수락 assert, 나라장터 1회 실행 |
 | 12-23 | `feature/keyword-settings`(미커밋) | 설정 재생성 시 통계 이력 초기화 | 수집 대상을 새로 만들어도 이전 대상의 통계가 섞임 | `create_request_info.py`가 대상 1건 이상 저장 뒤 이력 3종을 `*.reset`으로 이동 | 임시 폴더에서 이동·빈 로드·0건·저장 실패 확인. 실제 스크립트 미실행 |
 | 12-23 | `fix/mongodb-empty-auth` | 인증 없는 MongoDB 저장 실패 수정 | 빈 USER·PASSWORD가 `None`으로 저장돼 URI 조립의 `.strip()`에서 저장이 항상 실패하고, 컬렉션 존재 확인도 `False`를 반환 | `_build_mongo_uri`가 `None`을 빈 문자열로 처리 | `None`·키 없음·인증값 URI 확인. 실제 MongoDB 저장 미실행 |
+| 12-23 | `fix/root-only-columns` | 컬럼 미지정 대상의 결과 화면 표시 수정 | `conditions.items`에 `root`만 있으면 결과 테이블 컬럼이 0개라 수집은 성공해도 `NO` 열만 보이고 모든 행이 전체 null·중복으로 집계 | 컬럼 지정이 없으면 수집 데이터의 키를 컬럼으로 사용(`_result_columns`) | offscreen에서 `bhc` 실제 수집 2,132행·null 0·중복 0, 정제·비교 탭 확인. Windows GUI 미확인 |
 
 \* 원문에 날짜가 명시되지 않아 최초 감사 기간(2026-07-03~07-04, 다음 명시적 날짜인 PR #10의 2026-07-05 이전)으로 추정한 값입니다.
 
