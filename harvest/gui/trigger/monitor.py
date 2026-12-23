@@ -786,7 +786,7 @@ class MonitorPageTriggers:
 
         collect_widgets = None
         if collect is not None:
-            collect_title = parts.make_label("수집 설정", TEXT_MUTED, 10)
+            collect_title = parts.make_label("수집 설정", TEXT_MUTED, 12)
             collect_title.setStyleSheet(collect_title.styleSheet() + " letter-spacing:1px;")
             vl.addWidget(collect_title)
             vl.addSpacing(10)
@@ -809,7 +809,7 @@ class MonitorPageTriggers:
 
         keyword_edits = None
         if collect is not None and self._active_blueprint_info().get("use_keyword"):
-            keyword_title = parts.make_label("키워드 설정", TEXT_MUTED, 10)
+            keyword_title = parts.make_label("키워드 설정", TEXT_MUTED, 12)
             keyword_title.setStyleSheet(keyword_title.styleSheet() + " letter-spacing:1px;")
             vl.addWidget(keyword_title)
             vl.addSpacing(10)
@@ -848,7 +848,7 @@ class MonitorPageTriggers:
         vl.addWidget(Divider())
         vl.addSpacing(14)
 
-        detail_title = parts.make_label("상세 설정", TEXT_MUTED, 10)
+        detail_title = parts.make_label("상세 설정", TEXT_MUTED, 12)
         detail_title.setStyleSheet(detail_title.styleSheet() + " letter-spacing:1px;")
         vl.addWidget(detail_title)
         vl.addSpacing(10)
@@ -882,6 +882,7 @@ class MonitorPageTriggers:
         update_dialog_size = _wire_output_mode_toggle(
             dlg=dlg, stack=stack, file_btn=out_file_btn, db_btn=out_db_btn,
             mode_lbl=out_mode_lbl, fmt_combo=fmt_combo,
+            db_type_combo=_db_type,
             set_mode=lambda m: setattr(self, "_out_mode", m),
             on_fmt_changed=_toggle_csv_fields,
         )
@@ -894,7 +895,7 @@ class MonitorPageTriggers:
             vl.addSpacing(16)
             vl.addWidget(Divider())
             vl.addSpacing(14)
-            auth_title = parts.make_label("인증 관리", TEXT_MUTED, 10)
+            auth_title = parts.make_label("인증 관리", TEXT_MUTED, 12)
             auth_title.setStyleSheet(auth_title.styleSheet() + " letter-spacing:1px;")
             vl.addWidget(auth_title)
             vl.addSpacing(10)

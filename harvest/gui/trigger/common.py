@@ -658,18 +658,27 @@ def _build_db_settings_fields(grid: QGridLayout, db_info: dict) -> dict:
     }
     widgets["password"].setEchoMode(QLineEdit.EchoMode.Password)
 
+    labels = {}
     for row_i, (label, widget) in enumerate([
         ("DB Type", widgets["db_type"]), ("HOST", widgets["host"]), ("PORT", widgets["port"]),
         ("DB Name", widgets["name"]), ("SCHEMA", widgets["schema"]),
         ("USER", widgets["user"]), ("PASSWORD", widgets["password"]), ("DATA Name", widgets["save_data_nm"]),
     ]):
-        grid.addWidget(_lbl(label), row_i, 0)
+        labels[label] = _lbl(label)
+        grid.addWidget(labels[label], row_i, 0)
         grid.addWidget(widget, row_i, 1)
+
+    def _show_type_fields(t):
+        # MySQL의 schema는 database와 같고 MongoDB에는 없다
+        for w in (labels["SCHEMA"], widgets["schema"]):
+            w.setVisible(t == "PostgreSQL")
 
     def _on_db_type_changed(t):
         widgets["port"].setText(DB_PORTS.get(t, ""))
         widgets["port"].setCursorPosition(0)
+        _show_type_fields(t)
     db_type.currentTextChanged.connect(_on_db_type_changed)
+    _show_type_fields(db_type.currentText())
 
     return widgets
 
@@ -802,7 +811,7 @@ def _resize_dialog_to_fit(dlg) -> None:
 
 
 def _wire_output_mode_toggle(*, dlg, stack, file_btn, db_btn, mode_lbl,
-                              fmt_combo, set_mode, on_fmt_changed=None):
+                              fmt_combo, db_type_combo, set_mode, on_fmt_changed=None):
     """FILE/DB 출력설정 QStackedWidget의 토글 버튼 전환 + 포맷 콤보 변경 시
     다이얼로그 리사이즈 배선을 공용화한다(출력 설정 / 스케줄 등록·수정
     다이얼로그에 통째로 복제돼 있던 토글+스택+리사이즈 glue를 통합).
@@ -837,6 +846,7 @@ def _wire_output_mode_toggle(*, dlg, stack, file_btn, db_btn, mode_lbl,
     file_btn.clicked.connect(lambda: _select_mode(True))
     db_btn.clicked.connect(lambda: _select_mode(False))
     fmt_combo.currentTextChanged.connect(_on_fmt_changed)
+    db_type_combo.currentTextChanged.connect(lambda _: _resize())
     _on_fmt_changed(fmt_combo.currentText())
     return _resize
 
@@ -891,3 +901,4 @@ def _wire_db_test_button(test_btn, test_result_lbl, widgets: dict, parent_dialog
             test_btn.setEnabled(True)
 
     test_btn.clicked.connect(_test_conn)
+    widgets["db_type"].currentTextChanged.connect(lambda _: test_result_lbl.clear())
