@@ -33,7 +33,7 @@ from .common import (
     SCHEDULED_REFINE_RULES_DIALOG_DEFAULT, _show_message_dialog, _default_dialog_qss,
     _build_output_file_page, _build_output_db_page,
     _warn_custom_rule_missing, _sync_custom_rule_checkbox, _handle_custom_rule_toggle,
-    _resize_dialog_to_fit, _wire_output_mode_toggle, _boxed_panel_qss, _build_dialog_button_row,
+    _resize_dialog_to_fit, _build_keyword_field, _build_keyword_edit, _keyword_name, _read_keywords, _warn_missing_keyword, _wire_output_mode_toggle, _boxed_panel_qss, _build_dialog_button_row,
 )
 
 _WEEKDAYS = ["월요일", "화요일", "수요일", "목요일", "금요일", "토요일", "일요일"]   # datetime.weekday() 순서
@@ -138,6 +138,13 @@ class SchedulerPageTriggers:
                         f"  URL 또는 실행 시간을 변경해 주세요.")
                     return
 
+        blueprint = BlueprintStorage().get(sched_info_dict["blueprint_combo"].currentData()) or {}
+        keywords = None
+        if blueprint.get("use_keyword"):
+            keywords = _read_keywords(sched_info_dict["keyword_edits"])
+            if _warn_missing_keyword(dlg, [{**blueprint, "callback_url": url_val, "keywords": keywords}]):
+                return
+
         now    = datetime.now()
         iv_key = "none"
         exec_str = "미설정"
@@ -234,6 +241,8 @@ class SchedulerPageTriggers:
         show_browser_chk = sched_info_dict["show_browser_chk"]
         if get_spider_mode(BlueprintStorage().get(common_fields["seq_no"]) or {}) == "html_render":
             common_fields["show_browser"] = show_browser_chk.isChecked()
+        if keywords is not None:
+            common_fields["keywords"] = keywords
 
         auto_save_source  = "refined" if sched_info_dict["auto_src_ref_btn"].isChecked() else "raw"
         refine_checkboxes = sched_info_dict["refine_checkboxes"]
@@ -266,6 +275,9 @@ class SchedulerPageTriggers:
             target.pop("show_browser", None)
             if "show_browser" in common_fields:
                 target["show_browser"] = common_fields["show_browser"]
+            target.pop("keywords", None)
+            if "keywords" in common_fields:
+                target["keywords"] = common_fields["keywords"]
             target["extract"]["file"].update(common_fields["extract"]["file"])
             target["extract"]["db"].update(common_fields["extract"]["db"])
             target["extract"]["auto_save"] = True
@@ -318,7 +330,7 @@ class SchedulerPageTriggers:
         # sched_task는 재사용되므로 이전 대상의 값이 남지 않게 매번 대입한다.
         self.sched_task["show_browser"] = s.get("show_browser", self._blueprint_show_browser(blueprint))
         self.sched_task["use_keyword"] = blueprint.get("use_keyword", False)
-        self.sched_task["keywords"] = blueprint.get("keywords")
+        self.sched_task["keywords"] = s.get("keywords")
         self.schedule_run.emit(self.sched_task)
 
     @staticmethod
@@ -500,8 +512,15 @@ class SchedulerPageTriggers:
                     conf._report("err", f"[스케줄] 항목 불러오기 실패 — 목록에서 제외: {e}")
                     continue
             for s in store.get_schedules():
-                if s["schedule"].get("status") != "완료":
-                    self._register_timer(s["task_nm"])
+                if s["schedule"].get("status") == "완료":
+                    continue
+                # 키워드를 저장하기 전의 스케줄 — 실행하면 실패하고 1회 작업은 삭제되므로 예약하지 않는다
+                blueprint = BlueprintStorage().get(s.get("seq_no")) or BlueprintStorage().read()
+                if ("keywords" not in s and blueprint.get("use_keyword")
+                        and utility.keyword_slots(s.get("callback_url"))):
+                    conf._report("warn", f"[스케줄] '{s['task_nm']}' 키워드 없음 — 수정에서 키워드를 입력해야 예약 실행됩니다")
+                    continue
+                self._register_timer(s["task_nm"])
         except Exception as e:
             self._save_blocked = not conf.preserve_corrupt(target)
             conf._report("err", f"[스케줄] 저장 파일 불러오기 실패 — 스케줄을 불러오지 못함: {e}")
@@ -549,7 +568,7 @@ class SchedulerPageTriggers:
 
         dlg = QDialog(self)
         dlg.setWindowTitle("새 스케줄 등록" if sched_task == "등록" else "스케줄 수정")
-        dlg.setMinimumWidth(560)
+        dlg.setMinimumWidth(640)
         dlg.setStyleSheet(_default_dialog_qss())
 
         # 좌(기존 폼)/우(정제 규칙 패널, "정제" 선택 시에만 노출) 2열 구조 —
@@ -668,6 +687,65 @@ class SchedulerPageTriggers:
         root.addWidget(Divider())
         root.addSpacing(12)
 
+        # 키워드 대상이 아니면 제목·구분선까지 통째로 숨긴다
+        keyword_section = QWidget()
+        section_layout = QVBoxLayout(keyword_section)
+        section_layout.setContentsMargins(0, 0, 0, 0)
+        section_layout.setSpacing(0)
+        section_layout.addWidget(sec_label("검색 키워드"))
+        section_layout.addSpacing(8)
+        keyword_layout = QVBoxLayout()
+        keyword_layout.setSpacing(6)
+        section_layout.addLayout(keyword_layout)
+        section_layout.addSpacing(12)
+        section_layout.addWidget(Divider())
+        section_layout.addSpacing(12)
+        root.addWidget(keyword_section)
+        keyword_edits = {}   # 다시 만들 때 같은 객체를 갱신한다(적용 버튼이 참조)
+
+        def _rebuild_keyword_fields(saved: dict):
+            while keyword_layout.count():
+                old = keyword_layout.takeAt(0).widget()
+                old.hide()
+                old.deleteLater()
+            keyword_edits.clear()
+            blueprint = BlueprintStorage().get(sched_blueprint_combo.currentData()) or {}
+            keyword_section.setVisible(bool(blueprint.get("use_keyword")))
+            if not blueprint.get("use_keyword"):
+                return
+            target = {"callback_url": callback_url.text().strip(), "keywords": saved}
+            slots = utility.keyword_slots(target["callback_url"])
+            if not slots:
+                keyword_layout.addWidget(_build_keyword_field(target)[0])   # 자리 없음 안내
+            for number in slots:
+                keyword_edits[number] = _build_keyword_edit(target, number)
+                row = QWidget()
+                row_layout = field_row(_keyword_name(target["callback_url"], number), keyword_edits[number])
+                row_layout.setContentsMargins(0, 0, 0, 0)
+                row.setLayout(row_layout)
+                keyword_layout.addWidget(row)
+
+        _rebuild_keyword_fields(
+            s.get("keywords") if sched_task == "수정"
+            else (BlueprintStorage().get(sched_blueprint_combo.currentData()) or {}).get("keywords"))
+        # URL만 고치면 입력한 값을 유지한다 — 자리 표기를 고치는 동안 칸이 사라져도 typed에 남는다
+        typed = dict((s.get("keywords") if sched_task == "수정" else None) or {})
+
+        def _on_sched_url_edited(_):
+            typed.update(_read_keywords(keyword_edits))
+            _rebuild_keyword_fields(typed)
+            _resize_dialog_to_fit(dlg)
+
+        def _on_sched_keyword_target_changed(_):
+            # 대상을 바꾸면 그 대상의 값으로 채운다
+            typed.clear()
+            typed.update(
+                (BlueprintStorage().get(sched_blueprint_combo.currentData()) or {}).get("keywords") or {})
+            _rebuild_keyword_fields(typed)
+            _resize_dialog_to_fit(dlg)
+
+        callback_url.textEdited.connect(_on_sched_url_edited)
+        sched_blueprint_combo.currentIndexChanged.connect(_on_sched_keyword_target_changed)
         root.addWidget(sec_label("수집 설정"))
         root.addSpacing(8)
 
@@ -727,7 +805,7 @@ class SchedulerPageTriggers:
         cs_row = QHBoxLayout()
         cs_row.setSpacing(8)
         for lbl_txt, w in [
-            ("Delay(s)", sched_delay), ("Thread", sched_threads),
+            ("Delay(s)", sched_delay), ("Threads", sched_threads),
             ("Timeout(s)", sched_timeout), ("Retry", sched_retry)
         ]:
             cs_row.addWidget(parts.make_label(lbl_txt, TEXT_MUTED, 11))
@@ -1155,6 +1233,7 @@ class SchedulerPageTriggers:
             "idx":          idx,                 # 수정 시 int, 등록 시 None
             "sched_name":   sched_name,
             "blueprint_combo": sched_blueprint_combo,
+            "keyword_edits": keyword_edits,
             "callback_url": callback_url,
             "delay":        sched_delay,
             "threads":      sched_threads,

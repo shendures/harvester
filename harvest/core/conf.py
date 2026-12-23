@@ -558,13 +558,19 @@ class BlueprintStorage(_LazyInitSingleton):
     def update_settings(self, seq_no, **patch) -> None:
         """seq_no 블루프린트에 patch(예: collect_settings=..., output_settings=...)를
         병합하고 즉시 파일에 저장한다 — "⚙" 다이얼로그의 "적용"처럼 값을 확정하는
-        시점에 호출해, 앱을 재시작해도 마지막으로 설정한 값이 그대로 표출되게 한다."""
+        시점에 호출해, 실행 중에는 마지막으로 설정한 값이 표출되게 한다(다음 시작 때 지워진다)."""
         target = self._find(seq_no)
         if target is None:
             logger.warning("[BlueprintStorage] update_settings: 존재하지 않는 seq_no (%s)", seq_no)
             return
         target.update(patch)
         self.save()
+
+    def reset_user_settings(self) -> None:
+        """화면에서 저장한 설정을 모두 지운다 — 앱 시작 때 한 번, 중복 실행 검사 뒤에 호출한다."""
+        removed = [b.pop(key) for b in self._blueprints for key in USER_SETTING_KEYS if key in b]
+        if removed:
+            self.save()
 
     def save(self) -> None:
         """현재 메모리의 전체 블루프린트 리스트를 request_info.json에 그대로 저장한다."""
@@ -577,6 +583,9 @@ class BlueprintStorage(_LazyInitSingleton):
         except Exception as e:
             logger.error("[BlueprintStorage] 저장 실패: %s", e)
 
+
+# 화면에서 저장하는 블루프린트 키 — 앱을 시작할 때마다 지운다.
+USER_SETTING_KEYS = ("collect_settings", "output_settings", "keywords", "refine_settings")
 
 # 수집 설정("수집 & 저장 설정" 카드 / 다중의 "⚙" 다이얼로그) 기본값 — 블루프린트에
 # collect_settings가 저장돼 있지 않은 최초 실행/신규 블루프린트에 쓰인다.
