@@ -280,6 +280,8 @@ class SchedulerPageTriggers:
         self.sched_task.update(s)
         # sched_task는 재사용되므로 이전 대상의 값이 남지 않게 매번 대입한다.
         self.sched_task["show_browser"] = s.get("show_browser", self._blueprint_show_browser(blueprint))
+        self.sched_task["use_keyword"] = blueprint.get("use_keyword", False)
+        self.sched_task["keywords"] = blueprint.get("keywords")
         self.schedule_run.emit(self.sched_task)
 
     @staticmethod

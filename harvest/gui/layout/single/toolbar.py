@@ -3,8 +3,11 @@
 from PyQt6.QtWidgets import QWidget, QHBoxLayout, QLineEdit, QPushButton
 from PyQt6.QtCore import Qt, pyqtSignal
 
+from harvest.core import utility
+from harvest.core.conf import BlueprintStorage
 from harvest.gui.trigger import GlobalToolbarTriggers
-from ..common import parts, BG_SECONDARY, ACCENT_LIGHT, BORDER
+from harvest.gui.trigger.common import _build_keyword_edit, _FOCUS_BORDER_QSS
+from ..common import parts, BG_SECONDARY, ACCENT_LIGHT, BORDER, TEXT_SECONDARY
 from .common import request_info
 
 
@@ -47,7 +50,10 @@ class GlobalToolbarSingle(QWidget, GlobalToolbarTriggers):
 
         self.url_input = QLineEdit(url)
         self.url_input.setCursorPosition(0)
+        self.url_input.setStyleSheet(_FOCUS_BORDER_QSS)
         lay.addWidget(self.url_input, 1)
+
+        self._build_inline_keyword(lay)
 
         self._copy_btn = parts.outline_btn("URL 복사")
         self._copy_btn.clicked.connect(self._copy_url)
@@ -55,10 +61,35 @@ class GlobalToolbarSingle(QWidget, GlobalToolbarTriggers):
 
         self._build_run_controls(lay)
 
+    def _build_inline_keyword(self, lay):
+        """키워드 자리가 1개면 URL 옆에 입력칸을 둔다 — 2개 이상은 "키워드 설정" 다이얼로그.
+        GlobalToolbarMulti가 비워 오버라이드한다."""
+        self._keyword_edits = {}
+        if not request_info.get("use_keyword"):
+            return
+        blueprint = BlueprintStorage().read()
+        slots = utility.keyword_slots(blueprint.get("callback_url"))
+        if len(slots) != 1:
+            return
+        edit = _build_keyword_edit(blueprint, slots[0])
+        edit.setFixedWidth(200)
+        edit.editingFinished.connect(self._save_inline_keyword)
+        self._keyword_edits = {slots[0]: edit}
+        # 저장값이 채워지면 placeholder가 가려지므로 설명은 라벨로도 보여준다.
+        label = utility.keyword_labels(blueprint.get("callback_url")).get(slots[0])
+        if label:
+            lay.addWidget(parts.make_label(label, TEXT_SECONDARY, 12))
+        lay.addWidget(edit)
+
     def _build_run_controls(self, lay):
         """시작/중지 버튼 + 추출 설정 버튼 — GlobalToolbarMulti가 오버라이드해
         생략한다(다중 레이아웃은 이 두 기능을 "수집 목록" 테이블의 항목별
         ▶/⚙ 버튼으로 옮겼다)."""
+        if request_info.get("use_keyword") and not self._keyword_edits:
+            self._keyword_btn = parts.outline_btn("키워드 설정")
+            self._keyword_btn.clicked.connect(self._open_keyword_settings)
+            lay.addWidget(self._keyword_btn)
+
         self.run_btn = QPushButton("▶  수집 실행")
         self.run_btn.setFixedWidth(112)
         self.run_btn.setCursor(Qt.CursorShape.PointingHandCursor)

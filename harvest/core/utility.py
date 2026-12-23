@@ -2,6 +2,8 @@ import sys
 import os
 import re
 import itertools
+from collections import Counter
+import urllib.parse
 from typing import Optional, Any
 import json
 
@@ -143,7 +145,8 @@ def generate_combined_urls(url_template):
 
     # 패턴: ${keywords:특정 문자1,특정 문자2,...}
     # 그룹 1: ${...} 전체, 그룹 2: 내부 콤마로 구분된 문자열 (서울,인천)
-    list_pattern = r'(\$\{keywords:([^{}]+?)\})'
+    # '#번호'가 붙은 패턴은 같은 번호끼리 같은 순번의 값을 씁니다(apply_keywords의 반복 자리).
+    list_pattern = r'(\$\{keywords(#\d+)?:([^{}]+?)\})'
 
     list_matches = re.findall(list_pattern, url_template)
 
@@ -151,28 +154,92 @@ def generate_combined_urls(url_template):
         return [url_template]
 
     substitution_data = []
+    group_sizes = {}
 
-    for full_match, items_str in list_matches:
+    for index, (full_match, tag, items_str) in enumerate(list_matches):
         items_list = [item.strip() for item in items_str.split(',')]
-        substitution_data.append((full_match, items_list))
+        group = tag or index
+        if group_sizes.setdefault(group, len(items_list)) != len(items_list):
+            raise ValueError("같은 '#번호'의 키워드 목록은 개수가 같아야 합니다.")
+        substitution_data.append((full_match, group, items_list))
 
     # 모든 목록 패턴의 값들 (예: ['서울', '인천'])에 대해 데카르트 곱 생성
     # (예: [('서울',), ('인천',)])
-    value_combinations = itertools.product(*(item[1] for item in substitution_data))
+    value_combinations = itertools.product(*(range(size) for size in group_sizes.values()))
 
     final_urls = []
 
     for combo in value_combinations:
         temp_url = url_template
+        picked = dict(zip(group_sizes, combo))
 
-        for i in range(len(substitution_data)):
-            # substitution_data[i][0]은 패턴 문자열 (${서울,인천})
-            # combo[i]는 치환할 값 (서울 또는 인천)
-            temp_url = temp_url.replace(substitution_data[i][0], combo[i], 1)
+        for full_match, group, items_list in substitution_data:
+            temp_url = temp_url.replace(full_match, items_list[picked[group]], 1)
 
         final_urls.append(temp_url)
 
     return final_urls
+
+
+# 화면에서 입력한 키워드가 들어가는 예약 자리 '${input1}', '${input2:설명}' … — ${keywords:...}는 건드리지 않는다.
+KEYWORD_SLOT = re.compile(r"\$\{input([^{}:]*)(?::([^{}<>]*))?\}")
+
+_SLOT_NUMBER = re.compile(r"[1-9][0-9]*")
+
+
+def keyword_slots(url: str) -> list[str]:
+    """URL의 올바른 키워드 자리 번호를 숫자순으로 돌려줍니다."""
+    numbers = {n for n, _ in KEYWORD_SLOT.findall(url or "") if _SLOT_NUMBER.fullmatch(n)}
+    return sorted(numbers, key=int)
+
+
+def keyword_labels(url: str) -> dict[str, str]:
+    """키워드 자리에 적은 설명을 {번호: 설명}으로 돌려줍니다. 설명 없는 자리는 뺍니다."""
+    return {n: label.strip() for n, label in KEYWORD_SLOT.findall(url or "") if label.strip()}
+
+
+def apply_keywords(url: str, task: dict) -> str:
+    """
+    URL의 예약 자리를 task["keywords"][번호]의 목록으로 바꿔 '${keywords:a,b}' 형태로 돌려줍니다.
+    목록 전개는 generate_combined_urls()가 맡습니다. 키워드는 GET과 POST의 경로에서는
+    퍼센트 인코딩하고, POST의 '?' 뒤 JSON에서는 문자열 이스케이프합니다(따옴표 안 자리 전용).
+
+    Raises:
+        ValueError: 자리 번호가 잘못됐거나 중복되거나, 넣을 키워드가 없는 경우.
+    """
+    numbers = KEYWORD_SLOT.findall(url)
+    # 설명 안의 '}'는 자리를 일찍 닫아 짝 없는 '}'를 남긴다.
+    rest = KEYWORD_SLOT.sub("", url)
+    if url.count("${input") != len(numbers) or (keyword_labels(url) and rest.count("{") != rest.count("}")):
+        raise ValueError("키워드 자리 표기가 잘못됐습니다. 설명에는 '{', '}', '<', '>'를 쓸 수 없습니다.")
+    if not numbers:
+        return url
+    if not all(_SLOT_NUMBER.fullmatch(n) for n, _ in numbers):
+        raise ValueError("키워드 자리는 '${input1}', '${input2}'처럼 1 이상의 번호를 붙여야 합니다.")
+    repeated = {n for n, count in Counter(n for n, _ in numbers).items() if count > 1}
+    saved = task.get("keywords") if task.get("use_keyword") else None
+    saved = saved if isinstance(saved, dict) else {}
+    is_post = (task.get("conditions") or {}).get("method") == "POST"
+
+    def _fill(match):
+        keywords = [word for word in saved.get(match.group(1)) or [] if word]
+        if match.group(1) in repeated:
+            # 전개 때의 strip()으로 자리마다 값이 달라지지 않게 먼저 없앤다.
+            keywords = [word.strip() for word in keywords if word.strip()]
+        if not keywords:
+            raise ValueError(f"'{match.group(0)}'에 입력된 키워드가 없습니다. 화면에서 키워드를 입력해 주세요.")
+        # 설명에 든 '?'를 URL의 '?'로 세지 않게 앞쪽 자리를 지우고 본다.
+        if is_post and "?" in KEYWORD_SLOT.sub("", match.string[:match.start()]):
+            # '?'는 get_json_form()의 분리 기준, 중괄호·쉼표는 목록 패턴의 경계라 \uXXXX로 숨긴다.
+            words = [json.dumps(word, ensure_ascii=False)[1:-1]
+                     .replace("?", "\\u003f").replace("{", "\\u007b").replace("}", "\\u007d").replace(",", "\\u002c")
+                     for word in keywords]
+        else:
+            words = [urllib.parse.quote(word, safe="") for word in keywords]
+        tag = f"#{match.group(1)}" if match.group(1) in repeated else ""
+        return f"${{keywords{tag}:{','.join(words)}}}"
+
+    return KEYWORD_SLOT.sub(_fill, url)
 
 
 def has_page_rule(url: str) -> bool:

@@ -9,7 +9,7 @@ from PyQt6.QtGui import QColor
 
 from harvest.core.conf import BlueprintStorage, DEFAULT_COLLECT_SETTINGS
 from harvest.gui.style import EqualSpacingTable
-from harvest.gui.trigger.common import _show_message_dialog, _stop_btn_qss
+from harvest.gui.trigger.common import _show_message_dialog, _stop_btn_qss, _warn_missing_keyword
 from ..common import (
     parts, theme, build_popup_dialog, BG_HOVER, ACCENT, ACCENT_LIGHT, GREEN, RED,
     TEXT_PRIMARY, TEXT_MUTED,
@@ -391,6 +391,11 @@ class BlueprintListPage(QWidget):
             self, "수집 대상 없음", "수집 대상을 선택한 뒤 수집을 진행해 주세요.", font_size=12,
         )
 
+    def _warn_missing_keywords(self, seq_nos: list) -> bool:
+        """실행 대상 중 키워드가 빈 것이 있으면 경고하고 True를 반환한다.
+        목록의 복사본은 "⚙" 적용 값을 모르므로 저장소에서 다시 읽는다."""
+        return _warn_missing_keyword(self, [BlueprintStorage().get(seq_no) or {} for seq_no in seq_nos])
+
     def _on_collect_clicked(self) -> None:
         """"수집 실행" 버튼 — 평소엔 체크된 것만 실행("비전체"), 자기 자신이 실행 중
         (="⬛ 중지" 상태)일 땐 같은 버튼이 중지 역할을 한다(trigger/toolbar.py의
@@ -403,6 +408,8 @@ class BlueprintListPage(QWidget):
         seq_nos = self.checked_seq_nos()
         if not seq_nos:
             self._warn_no_selection()
+            return
+        if self._warn_missing_keywords(seq_nos):
             return
         self._activate_run_btn(self._collect_btn, seq_nos)
         self.batch_start_requested.emit(seq_nos, False)
@@ -423,6 +430,8 @@ class BlueprintListPage(QWidget):
             id_item = self.table.item(row, self._SEQ_NO_COL)
             if id_item:
                 all_seq_nos.append(id_item.data(Qt.ItemDataRole.UserRole))
+        if self._warn_missing_keywords(all_seq_nos):
+            return
         self._activate_run_btn(self._batch_btn, all_seq_nos)
         self.batch_start_requested.emit(all_seq_nos, True)
 
@@ -476,6 +485,8 @@ class BlueprintListPage(QWidget):
         if seq_no == self._active_row_seq_no:
             self.stop_requested.emit()
             self._revert_run_controls()
+            return
+        if self._warn_missing_keywords([seq_no]):
             return
         if self._active_row_seq_no is None and self._active_run_btn is None:
             self._active_row_seq_no = seq_no

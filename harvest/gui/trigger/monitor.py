@@ -28,7 +28,7 @@ from .common import (
     TEXT_MUTED, GREEN, AMBER, RED, ROW_ORIGIN_ROLE,
     _normalize_save_type, _get_log_manager, _get_tray_manager, _boxed_panel_qss,
     _build_output_file_page, _build_output_db_page,
-    _build_collect_settings_fields, _build_modal_dialog, _build_dialog_button_row, _wire_output_mode_toggle,
+    _build_collect_settings_fields, _build_keyword_field, _read_keywords, _warn_empty_keyword_fields, _build_modal_dialog, _build_dialog_button_row, _wire_output_mode_toggle,
     _warn_custom_rule_missing as _common_warn_custom_rule_missing,
     _handle_custom_rule_toggle, _set_custom_rule_row_visible,
 )
@@ -798,6 +798,20 @@ class MonitorPageTriggers:
             vl.addWidget(Divider())
             vl.addSpacing(14)
 
+        keyword_edits = None
+        if collect is not None and self._active_blueprint_info().get("use_keyword"):
+            keyword_title = parts.make_label("키워드 설정", TEXT_MUTED, 10)
+            keyword_title.setStyleSheet(keyword_title.styleSheet() + " letter-spacing:1px;")
+            vl.addWidget(keyword_title)
+            vl.addSpacing(10)
+            # 페이지가 가진 블루프린트는 생성 시점 사본이라 저장소에서 다시 읽는다.
+            keyword_field, keyword_edits = _build_keyword_field(
+                BlueprintStorage().get(self._active_blueprint_info().get("seq_no")) or {})
+            vl.addWidget(_boxed(keyword_field))
+            vl.addSpacing(14)
+            vl.addWidget(Divider())
+            vl.addSpacing(14)
+
         out_file_btn = TagButton("FILE")
         out_db_btn   = TagButton("DB")
 
@@ -893,6 +907,12 @@ class MonitorPageTriggers:
 
         def _apply_file():
             try:
+                # output_info를 바꾸기 전에 검사한다.
+                if keyword_edits is not None and _warn_empty_keyword_fields(
+                        dlg, (BlueprintStorage().get(self._active_blueprint_info().get("seq_no")) or {}).get("callback_url"),
+                        keyword_edits):
+                    return
+
                 if self._out_mode == "FILE":
                     file_path      = utility.to_forward_slash(os.path.normpath(path_edit.text()))
                     file_name      = utility.update_empty_value(file_nm.text())
@@ -948,6 +968,8 @@ class MonitorPageTriggers:
                 settings_patch = {"output_settings": self.output_info}
                 if collect_widgets is not None:
                     settings_patch["collect_settings"] = collect
+                if keyword_edits is not None:
+                    settings_patch["keywords"] = _read_keywords(keyword_edits)
                 BlueprintStorage().update_settings(
                     self._active_blueprint_info().get("seq_no"), **settings_patch
                 )
