@@ -1059,7 +1059,7 @@ class MonitorPageTriggers:
                     prefix = "무인 실행" if silent else "자동 저장"
                     lm.append_log("warn", f"{prefix} — 수집 데이터 없음, 파일/DB 추출 건너뜀")
                 return "warn"
-        headers = list(data[0].keys())
+        headers = list(dict.fromkeys(k for row in data for k in row))   # 뒤 행에만 있는 열도 저장
 
         extract_cfg = extract_override if extract_override is not None else self.output_info["extract"]
         save_type = _normalize_save_type(extract_cfg.get("schedule_save_type")) if extract_override is not None else None
@@ -1140,9 +1140,7 @@ class MonitorPageTriggers:
                                 save_mode = 'append'
                             else:
                                 return self._log_save_cancelled(lm)
-                        db_conn.save_db(db_info, data, mode=save_mode)
-                        if lm:
-                            lm.append_log("ok", f"DB 저장 완료 — {len(data)}건을 '{db_info['save_data_nm']}' 테이블에 저장")
+                        self._save_db_unattended(db_info, data, save_mode, lm)
                     else:
                         self._save_db_unattended(db_info, data, save_type, lm)
                 except Exception as e:
@@ -1288,7 +1286,17 @@ class MonitorPageTriggers:
         return level
 
     def _save_db_unattended(self, db_info, data, save_type, lm):
-        """무인(스케줄) 실행 전용 — save_type("new"/"overwrite"/"append")에 따라 DB에 모달 없이 저장합니다."""
+        """save_type("new"/"overwrite"/"append")에 따라 DB에 모달 없이 저장합니다(수동 저장도 확인창 뒤에 사용)."""
+        if save_type == "append":
+            missing = db_conn.find_missing_columns(db_info, data)
+            if missing:
+                save_type = "new"   # CSV 이어 쓰기와 같은 규칙 — 열이 다르면 새로 만든다
+                if lm:
+                    lm.append_log(
+                        "warn",
+                        f"DB 테이블 '{db_info['save_data_nm']}'에 없는 열({', '.join(missing)})이 있어 "
+                        "이어 쓰지 않고 새 테이블로 저장")
+
         if save_type == "overwrite":
             db_conn.save_db(db_info, data, mode='overwrite')
             table_name = db_info["save_data_nm"]

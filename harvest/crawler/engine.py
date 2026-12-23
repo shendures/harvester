@@ -375,10 +375,11 @@ def get_result(collect_info, target, _items):
                     result = result + data
 
     elif collect_info["conditions"]["dataFormat"] == "json" or collect_info["conditions"]["dataFormat"] == "xml":
-        if len(_items) != 0:
-            if isinstance(target, dict):
-                target = [target]
+        # 객체 하나도 행 목록으로 맞춘다 — 화면은 list만 수집 데이터로 받는다
+        if isinstance(target, dict):
+            target = [target] if target else []
 
+        if len(_items) != 0:
             result = []
             for row in target:
                 data = { k:utility.get_target(row, v) for k,v in _items.items() }

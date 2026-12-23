@@ -7,8 +7,8 @@
 > 표 안의 파일 경로·문서명은 작성 시점의 기록이므로 보존합니다(최상위 `conf.py`·`layout/`·`trigger/`·`scraper/` 등은 이후 `harvest/` 패키지로 옮겨졌고, 이전 경로 대응은 [MODULE_SPEC.md](MODULE_SPEC.md) 참고). 2026-09-28 정리 전 커밋 메시지의 이슈 번호는 현재 번호와 다를 수 있습니다.
 
 - **최초 감사 일자**: 2026-07-03 ~ 2026-07-04
-- **최신 갱신**: 2026-12-18
-- **현황**: 해결 23건 · 미해결 3건 · 보류 1건
+- **최신 갱신**: 2026-12-24
+- **현황**: 해결 31건 · 미해결 2건 · 보류 1건
 
 > **작성 규칙**: 해결된 이슈(✅)는 §1 표(`# | 이슈 | 위치 | 원인 | 해결 | PR/커밋`)에 한 행으로 추가합니다.
 > 미해결(❌)·보류(⏸) 이슈는 표에 넣지 않고 §2에 `### 항목명 — 상태 (날짜)` 헤딩과 `위치/상세/사유·필요 조치` 불릿 리스트로 작성합니다 — 표 셀에는 진행 중인 원인 분석·대안 검토 같은 긴 서술이 담기지 않기 때문입니다.
@@ -16,7 +16,7 @@
 
 ---
 
-## 1. 해결된 이슈 (23건)
+## 1. 해결된 이슈 (31건)
 
 | # | 이슈 | 위치 | 원인 | 해결 | PR/커밋 |
 |---|---|---|---|---|---|
@@ -43,22 +43,24 @@
 | ㊵ | Retry 설정값이 수집에 적용되지 않음 | `harvest/crawler/worker.py:set_scrapy_settings()` | `retry`를 `RETRY_TIMES`로 넘기지 않아 설정과 무관하게 Scrapy 기본값 2회로 동작했고, 시작 로그에는 설정값이 찍혔다 | `RETRY_TIMES`에 적용(`retry`가 없으면 2회, 0이면 재시도 없음). 렌더링(브라우저) 수집에서의 효과는 미확인 | - |
 | ㊴ | 스케줄 상태 열이 "실행 중"·"대기"로 바뀌지 않음 | `harvest/core/conf.py:update_schedule_status()`, `harvest/gui/trigger/scheduler.py`, `harvest/gui/trigger/main_window.py:_launch_worker()` | 상태를 최상위 `status` 키에 쓰고 화면은 `schedule.status`를 읽었다 | `schedule.status`에 쓰도록 통일. "실행 중" 전환은 대기 큐 등록 시점이 아닌 워커 시작 시점(`mark_running()`)에 한다. 로드 시 최상위 `status`를 지우고 남은 "실행 중"은 "대기"로 되돌림. Windows 확인 필요 | - |
 | ㊶ | 세션 설정의 "최대 재시도 횟수" 입력칸이 동작하지 않음 | `harvest/gui/layout/session.py` | 값을 읽는 코드가 없는 입력칸 | 입력칸 삭제(재시도는 수집 설정·스케줄의 Retry가 담당). Windows 확인 필요 | - |
+| ㉞ | 전역 예외 훅 없음 — Qt 슬롯의 미포착 예외 하나로 앱 전체 종료 | `harvest/app.py` | 기본 `sys.excepthook`이면 PyQt6가 abort해 스케줄까지 멈춘다(exit 134 재현). 처음 기록한 "안 보임"보다 심각했다 | `install_excepthook()`이 로그와 로그 뷰어에 남기고 앱을 유지. 트레이 알림은 없음 | - |
+| ㊷ | 행마다 키가 다르면 저장 실패 또는 열 유실 | `harvest/gui/trigger/monitor.py:_extract_result_table()`, `harvest/core/db_conn.py` | 저장 열을 첫 행의 키로만 정했다. CSV는 `ValueError`, SQL은 뒤 행에만 있는 열을 조용히 버리고 중첩 값·bool은 입력에 실패 | 전체 행의 키와 값으로 열·타입 결정, dict·list는 JSON 문자열. 이어 쓰는 테이블에 없는 열이 있으면 새 테이블에 저장. PostgreSQL 15·MySQL 8.4로 확인 | - |
+| ㊸ | 중첩 JSON 값이 있으면 정제가 항상 실패 | `harvest/core/preprocess.py` | `v in _NULL_VALUES`가 dict·list에서 `TypeError` | None·문자열만 null 표기와 대조 | - |
+| ㊹ | 컬럼 지정 없는 json/xml에서 객체 1개 응답이 "수집 데이터 없음" | `harvest/crawler/engine.py:get_result()` | dict를 그대로 돌려줬고 화면은 list만 받는다 | dict를 1행 목록으로 감쌈(빈 객체는 0건) | - |
+| ㊺ | 실행 중인 수집이 다른 작업으로 교체돼 반복 스케줄 정지 | `harvest/gui/trigger/main_window.py` | 완료 모달이 열린 사이나 시작 지연 중 스케줄이 발동하면 뒤이은 시작이 워커를 중단·교체했고, 중단된 스케줄은 재예약되지 않았다 | `_busy`가 True면 대기 큐에 등록. 큐 소비는 `_on_finished()`의 `finally` 한 곳, 후처리 예외에도 재예약 | - |
+| ㊻ | MySQL 덮어쓰기 중 입력이 실패하면 기존 테이블 유실 | `harvest/core/db_conn.py:_replace_mysql_table()` | `DROP → CREATE → INSERT`인데 MySQL DDL은 바로 확정된다 | 임시 테이블에 넣은 뒤 `RENAME TABLE`로 교체(`ALTER` 권한 필요). 이전 테이블을 지울 수 없으면(외래 키 참조) 이름을 되돌리고 저장 실패. MySQL 8.4에서 입력 실패·외래 키 참조 시 보존 확인 | - |
+| ㊼ | 렌더링 수집 중지 시 chromedriver·Chrome 프로세스 누적 | `harvest/crawler/worker.py:_terminate_process()` | Windows의 `terminate()`는 자식 프로세스만 끝낸다 | 먼저 `taskkill /F /T`로 하위까지 종료. Windows 확인 필요 | - |
+| ㊽ | 스케줄이 늦게 실행될 수 있음 | `harvest/gui/trigger/scheduler.py` | 최대 7일짜리 타이머의 5% 오차와 PC 절전 | 60초 단위로 남은 시간을 다시 계산, 이른 만료는 재등록. 절전 복귀는 Windows 확인 필요 | - |
 
 ---
 
-## 2. 미해결·보류 이슈 (4건)
+## 2. 미해결·보류 이슈 (3건)
 
 ### ㉝ 수집 자식 프로세스 행(hang) 감지 없음 — ❌ 미해결 (2026-10-16)
 
 - **위치**: `harvest/crawler/worker.py`(`MultiprocessWorker`의 큐 폴링 루프)
 - **상세**: 전체 수집 타임아웃도, 마지막 메시지 이후 무응답을 감지하는 워치독도 없다. Selenium 세션이 멈추는 등 자식 프로세스가 응답하지 않으면 GUI가 "수집 중"에 고착되고, 대기 큐와 스케줄도 다음으로 넘어가지 못한다.
 - **필요 조치**: 수동 중지 외 복구 경로가 없다. 무응답 시간 기준의 워치독과 강제 종료 후 aborted 처리를 검토한다(수집 실행 에러 처리 작업 범위 밖이라 보류, [ARCHITECTURE.md](ARCHITECTURE.md) §5 알려진 한계).
-
-### ㉞ 전역 예외 훅 없음 — Qt 슬롯의 미포착 예외가 사용자에게 안 보임 — ❌ 미해결 (2026-10-16)
-
-- **위치**: `main.py`(`sys.excepthook` 미설정)
-- **상세**: Qt 슬롯 안에서 잡히지 않은 예외는 로그·트레이·배너 어느 쪽으로도 표시되지 않는다. 무인 스케줄에서 발생하면 실패 사실을 알 방법이 없다.
-- **필요 조치**: 전역 예외 훅에서 로그와 트레이 알림으로 남기는 방안을 검토한다([ARCHITECTURE.md](ARCHITECTURE.md) §5 알려진 한계).
 
 ### ㉚ 이미 배포된 앱의 옛 플러그인 사본이 `import engine`으로 실패 — ❌ 미해결 (2026-10-15)
 

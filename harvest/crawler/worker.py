@@ -5,6 +5,7 @@ import json
 import time
 import logging
 import multiprocessing
+import subprocess
 from datetime import datetime
 from harvest.core import utility
 from harvest.crawler import engine
@@ -16,6 +17,21 @@ from harvest.core.conf import DataStore, get_spider_mode
 import queue as _queue
 
 logger = logging.getLogger(__name__)
+
+TASKKILL_TIMEOUT_SECONDS = 5
+
+
+def _kill_process_tree(pid: int) -> None:
+    """Windows의 terminate()는 그 프로세스만 끝내 chromedriver·Chrome이 남으므로 하위 프로세스까지 종료한다."""
+    if sys.platform != "win32":
+        return
+    try:
+        subprocess.run(
+            ["taskkill", "/F", "/T", "/PID", str(pid)], capture_output=True,
+            timeout=TASKKILL_TIMEOUT_SECONDS, creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+    except (OSError, subprocess.SubprocessError) as e:
+        logger.warning("[_kill_process_tree] 하위 프로세스 종료 실패: %s", e)
 
 
 class QueueWriter:
@@ -88,6 +104,8 @@ class MultiprocessWorker(QThread):
         #        기존: stop()이 run() 시작 전에 호출되면 finally에서 TypeError 발생
         self._started_at = datetime.now()
 
+        # 설정 키가 빠져도 finished가 나와야 메인 창이 대기 큐를 이어 간다
+        self.task = {"callback_url": "", "threads": 4, "delay": 1.0, **self.task}
         callback_url = self.task["callback_url"]
         threads      = self.task["threads"]
         delay        = self.task["delay"]
@@ -429,6 +447,7 @@ class MultiprocessWorker(QThread):
             return
         try:
             if self.process.is_alive():
+                _kill_process_tree(self.process.pid)   # 부모가 살아 있을 때 해야 하위를 찾는다
                 self.process.terminate()
                 self.process.join(timeout=0.5)
             if self.process.is_alive():

@@ -47,7 +47,7 @@ Harvest/
 
 `harvest/app.py`의 `main()`: `QApplication` 생성 → 테마/아이콘 적용 → `QLocalServer`로 중복 실행 방지 →
 `conf.BlueprintStorage().list_seq_nos()`로 블루프린트 개수 확인해 `layout.MainWindowSingle`(1개) 또는
-`layout.multi.MainWindowMulti`(2개 이상) 생성 → 표시. `--multi`/`--single`은 개수에 맞을 때만 레이아웃을 강제하고 어긋나면 종료합니다.
+`layout.multi.MainWindowMulti`(2개 이상) 생성 → `install_excepthook()`으로 미포착 예외를 로그 뷰어에 연결(PyQt6의 앱 강제 종료 방지) → 표시. `--multi`/`--single`은 개수에 맞을 때만 레이아웃을 강제하고 어긋나면 종료합니다.
 
 **의존**: `layout`, `layout.multi`, `conf`, `style`, `utility` · **피의존**: 없음(엔트리포인트).
 
@@ -93,9 +93,9 @@ QWidget 트리 구성만 담당(동작 로직 없음), 같은 이름의 `harvest
 | `auth.py` | `AuthManagerPageTriggers` | 자격증명 추가/삭제/내보내기 |
 | `dashboard.py` | `DashboardPageTriggers` | 실시간 행 추가, 세션 현황, CSV 내보내기 |
 | `log_viewer.py` | `LogViewerDialog` | 로그 뷰어(레벨 필터 ALL/INFO/OK/WARN/ERR + 키워드 검색). 플래그의 뜻은 [ARCHITECTURE.md](ARCHITECTURE.md) 3.5절 |
-| `main_window.py` | `MainWindowTriggersSingle/Multi` | **오케스트레이션 핵심** — 워커 실행, 완료 후 정제·저장·스케줄 재무장 총괄. `_on_finished()`가 종료를 interrupted/aborted/0건/정상으로 나눠 처리하고(aborted·0건도 스케줄 재무장과 대기 큐 소비는 계속), 모달이 금지된 실행의 실패는 트레이 알림 + 대시보드 배너로 알린다. 다중은 `_record_batch_outcome()`이 선택·전체 수집의 마지막 건에서 성공/경고/0건/실패 요약 로그를 남긴다. 요청 결과 판정과 자동 정제·저장은 단일·다중 공용 `_finish_collected()`/`_run_auto_save()`가 맡고, `_log_collection_done()`이 작업별 플래그를 모아 마무리 로그를 남긴다 |
-| `monitor.py` | `MonitorPageTriggers` | 정제 실행(`preprocess.DataRefiner`), 파일/DB 저장(`db_conn.save_db`). 두 함수는 로그 플래그(ok/warn/err)를 반환한다. 자동 저장(`notify_empty=False`)에서는 정제 불가·오류 팝업을 로그로 대체하고, 무인 실행의 저장 실패는 트레이 알림도 띄운다 |
-| `scheduler.py` | `SchedulerPageTriggers` | 스케줄 등록/수정, QTimer 카운트다운, `schedules.json` 영속화. 다음 실행 시각은 `_next_run()` 한 곳에서 계산하고 타이머는 작업명으로 관리한다. 삭제·수정은 `schedule_removed` 시그널로 대기 큐에서도 뺀다 |
+| `main_window.py` | `MainWindowTriggersSingle/Multi` | **오케스트레이션 핵심** — 워커 실행, 완료 후 정제·저장·스케줄 재무장 총괄. `_handle_finished()`가 종료를 interrupted/aborted/0건/정상으로 나눠 처리하고(aborted·0건도 스케줄 재무장은 한다), 이를 부르는 `_on_finished()`가 `_busy`를 풀고 대기 큐를 소비한다. 실행 중(`_busy`) 요청은 `_queue_if_busy()`가 큐에 넣는다. 모달이 금지된 실행의 실패는 트레이 알림 + 대시보드 배너로 알린다. 다중은 `_record_batch_outcome()`이 선택·전체 수집의 마지막 건에서 성공/경고/0건/실패 요약 로그를 남긴다. 요청 결과 판정과 자동 정제·저장은 단일·다중 공용 `_finish_collected()`/`_run_auto_save()`가 맡고, `_log_collection_done()`이 작업별 플래그를 모아 마무리 로그를 남긴다 |
+| `monitor.py` | `MonitorPageTriggers` | 정제 실행(`preprocess.DataRefiner`), 파일/DB 저장(`db_conn.save_db`). 두 함수는 로그 플래그(ok/warn/err)를 반환한다. SQL 이어 쓰기에서 기존 테이블에 없는 열이 있으면(`db_conn.find_missing_columns`) 새 테이블에 저장한다. 자동 저장(`notify_empty=False`)에서는 정제 불가·오류 팝업을 로그로 대체하고, 무인 실행의 저장 실패는 트레이 알림도 띄운다 |
+| `scheduler.py` | `SchedulerPageTriggers` | 스케줄 등록/수정, QTimer 카운트다운, `schedules.json` 영속화. 다음 실행 시각은 `_next_run()` 한 곳에서 계산하고 타이머는 작업명으로 관리하며 최대 60초 단위로 다시 예약한다(`_on_timer()`). 삭제·수정은 `schedule_removed` 시그널로 대기 큐에서도 뺀다 |
 | `session.py` | `SessionSettingsPageTriggers` | 프록시 추가/삭제/Import, 병렬 헬스체크 |
 | `statistics.py` | `StatisticsPageTriggers` | KPI·분포·세션 이력 재계산, 신뢰구간·회차별 패턴 기반 수집 상태 평가(`evaluate`, 판정은 최근 5회 수집 창). 블루프린트 검증 `engine.validate_blueprint_conditions()`를 호출하는 유일한 GUI 모듈 |
 | `toolbar.py` | `GlobalToolbarTriggers` | 시작/중지 흐름, 수집설정 영속화 후 실행 요청, 단일의 URL 옆 키워드 입력칸 저장과 키워드 설정 다이얼로그(다중은 `monitor.py`의 "⚙" 다이얼로그, 입력 위젯은 `common.py` `_build_keyword_field()` 공용) |
@@ -118,7 +118,7 @@ Twisted 리액터는 같은 프로세스에서 재시작할 수 없어 매 크�
 띄웁니다. `MultiprocessWorker(QThread)`가 `multiprocessing.Process(run_spider)`를
 기동하고 큐를 폴링하며 `new_row`/`log_message`/`finished` 시그널을 emit합니다.
 `set_scrapy_settings()`가 `scraper.settings` 위에 `harvest/core/customized_settings.py`의
-잡별 오버라이드(프록시, 미들웨어)를 적용합니다. 종료 요약(`summary`)은 사용자 중지(`interrupted`)와 스파이더 실행 실패(`aborted`, 사유 `abort_reason`)를 서로 배타적인 별도 필드로 담고, `_handle_line()`은 HTTP 200이지만 추출 예외(`extract_error`)가 난 응답을 성공이 아니라 `warn`으로 분류합니다(`_errors`에는 넣지 않음).
+잡별 오버라이드(프록시, 미들웨어)를 적용합니다. 종료 요약(`summary`)은 사용자 중지(`interrupted`)와 스파이더 실행 실패(`aborted`, 사유 `abort_reason`)를 서로 배타적인 별도 필드로 담고, `_handle_line()`은 HTTP 200이지만 추출 예외(`extract_error`)가 난 응답을 성공이 아니라 `warn`으로 분류합니다(`_errors`에는 넣지 않음). Windows에서 워커를 끝낼 때는 `taskkill /T`로 하위 프로세스(chromedriver·Chrome)까지 종료합니다.
 
 **의존**: `harvest/core/utility.py`, `harvest/crawler/engine.py`(`get_spider`만), `harvest/core/customized_settings.py`, `conf.DataStore`.
 **피의존**: `harvest/gui/trigger/main_window.py`가 유일한 호출자 — 전체 GUI는 이 클래스로만 크롤링을 시작합니다.
@@ -213,7 +213,7 @@ Scrapy가 동적으로 로드하는 구성요소를 모은 패키지입니다. `
 - **Before/After 비교**: `_update_compare_tab()`이 `RefineStats`로 제거된 행과 바뀐 셀을
   강조합니다. 수동 정제에서만 갱신되며 `skip_ui_update=True`인 스케줄 경로는 건드리지
   않습니다.
-- **자동 저장**: `harvest/gui/trigger/main_window.py`의 `_on_finished()`가 `auto_save_source`가
+- **자동 저장**: `harvest/gui/trigger/main_window.py`의 `_run_auto_save()`가 `auto_save_source`가
   `"refined"`이고 job이 `"스케줄 실행"`(다중은 "전체 수집" 포함)일 때 스케줄에 저장된 `refine_rules`·`fill_null_value`로
   `_run_refine(rules_override=...)`를 호출합니다. 이 키가 없는 구버전 스케줄은
   `SCHEDULED_REFINE_RULES`로 폴백합니다. 규칙은 `harvest/gui/trigger/scheduler.py`의
@@ -225,7 +225,7 @@ Scrapy가 동적으로 로드하는 구성요소를 모은 패키지입니다. `
 
 PostgreSQL/MySQL/MongoDB 3종을 지원하는 순수 DB 접근 계층입니다(Qt/Scrapy 의존
 없음). `_check_db_connect_info()`(연결 검증+실패 원인 분류, 출력 설정의 "연결 테스트"에서 호출), `read_db_data()`,
-`save_db(mode=append|overwrite)`를 제공합니다. 연결 문제는 `DBConnectionError`로 구분해 던지며(`_is_connection_error()`), 재시도 없이 호출 측이 저장을 중단합니다. `_check_db_table_exists()`도 연결을 확인하지 못하면 `False`가 아니라 이 예외를 던집니다.
+`save_db(mode=append|overwrite)`, `find_missing_columns()`(이어 쓰기 전 열 확인)를 제공합니다. SQL 열은 전체 행의 키를 모아 만들고, MySQL 덮어쓰기는 임시 테이블에 적재한 뒤 `RENAME TABLE`로 교체합니다(외래 키로 참조돼 옛 테이블을 지울 수 없으면 되돌리고 실패). 연결 문제는 `DBConnectionError`로 구분해 던지며(`_is_connection_error()`), 재시도 없이 호출 측이 저장을 중단합니다. `_check_db_table_exists()`도 연결을 확인하지 못하면 `False`가 아니라 이 예외를 던집니다.
 
 **의존**: `sqlalchemy`, `pymongo`, `harvest/config/env/config.py`(접속 정보 로더) · **피의존**: `harvest/config/create_request_info.py`, `harvest/gui/trigger/common.py`·`monitor.py`(출력 설정 UI).
 
@@ -289,10 +289,10 @@ PostgreSQL/MySQL/MongoDB 3종을 지원하는 순수 DB 접근 계층입니다(Q
 5. `worker._handle_line()`이 파싱해 `conf.DataStore` 갱신 + `new_row`·`log_message` 시그널 emit → `harvest/gui/trigger/main_window.py`가 연결한 `dashboard.add_row`가 테이블을 실시간 갱신
 
 **② 정제·저장 흐름**
-1. 수집 완료(`worker.finished`) → `harvest/gui/trigger/main_window.py._on_finished()`
+1. 수집 완료(`worker.finished`) → `harvest/gui/trigger/main_window.py._on_finished()` → `_handle_finished()`
 2. `harvest/gui/trigger/monitor.py._run_refine()` → `preprocess.DataRefiner`(+커스텀 규칙) 실행 → "정제 결과"/"Before-After" 탭 반영
 3. `_extract_result_table()`이 CSV/JSON 파일 또는 `db_conn.save_db()`로 저장(연결 검증은 출력 설정의 "연결 테스트" 버튼)
-4. `_on_finished()`는 종료 유형(interrupted/aborted/0건/정상)에 따라 갈라지며 `_modal_allowed(task)`로 모달 대신 트레이 알림·실패 배너를 쓸지 정한다. 경로별 통보 방식은 [ARCHITECTURE.md §3.5](ARCHITECTURE.md)를 참고하세요.
+4. `_handle_finished()`는 종료 유형(interrupted/aborted/0건/정상)에 따라 갈라지며 `_modal_allowed(task)`로 모달 대신 트레이 알림·실패 배너를 쓸지 정한다. 경로별 통보 방식은 [ARCHITECTURE.md §3.5](ARCHITECTURE.md)를 참고하세요.
 
 **③ 블루프린트 저작 흐름(오프라인)**
 1. 운영자가 `harvest/assets/generator_conditions.html`로 `conditions` JSON 작성 → 수동으로 `tb_blueprint`에 저장
