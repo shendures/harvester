@@ -171,7 +171,7 @@ Scrapy가 동적으로 로드하는 구성요소를 모은 패키지입니다. `
 | 클래스 | 기능 |
 |---|---|
 | `DataStore` | 수집 결과·URL 통계·세션 요약·스케줄 보관(`stats_history.json.gz` gzip 영속화 — 응답 행은 URL 사전+배열, 저장 때 `.bak` 한 세대 보관, 읽을 수 없으면 `.corrupt`로 보존 후 `.bak` 복구, 기존 `stats_history.json`은 첫 실행에서 변환 후 `.migrated`로 보존). **GUI 프로세스 전용** |
-| `BlueprintStorage` | `request_info.json` 로드/저장, `seq_no` 검증, `read()`/`set_active()`/`update_settings()` |
+| `BlueprintStorage` | `request_info.json` 로드/저장, `seq_no` 검증, `read()`/`set_active()`/`update_settings()`/`reset_user_settings()`(앱 시작 때 `app.main()`이 화면 저장 설정 4종 삭제) |
 | `CustomModuleStorage` | 블루프린트별 `render/login/refine` 커스텀 스크립트 시드·동적 로드. 경로 해석·시딩·로드(`resolve_path()`, `has_refine()`, `load_refine/render/login()`)를 전담하며, 존재 확인은 AST로 해 `exec` 없이 안전하다. 번들 리소스 경로(`harvest/config/{kind}/{seq_no}.py`)를 앱 데이터 폴더에 최초 1회 복사(개발 실행은 이 폴더를 그대로 사용)하고 이후 사본을 우선한다. 파일명은 `seq_no`와 문자열 그대로 일치해야 한다 |
 
 `harvest/core/customized_settings.py`는 GUI·worker가 공유하는 **기본값 팩토리**로, 요청/작업/

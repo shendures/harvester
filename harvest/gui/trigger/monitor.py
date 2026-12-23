@@ -399,7 +399,7 @@ class MonitorPageTriggers:
     def _persist_refine_settings(self):
         """"정제 규칙 설정" 탭의 체크박스/입력값을 블루프린트에 영속화한다 —
         출력 설정(_open_output_settings_dialog)과 동일하게 BlueprintStorage에
-        저장해 다음에 이 수집 대상을 열었을 때 그대로 복원되도록 한다.
+        저장해 실행 중 이 수집 대상에 유지되게 한다(다음 시작 때 초기화).
         custom_rule은 탭 진입마다 needs_cleaning/스크립트 존재 여부로 항상
         재계산되므로(_on_monitor_tab_changed) 저장 대상에서 제외한다."""
         seq_no = self._active_blueprint_info().get("seq_no")
@@ -971,8 +971,8 @@ class MonitorPageTriggers:
                     if "show_browser_chk" in collect_widgets:
                         collect["show_browser"] = collect_widgets["show_browser_chk"].isChecked()
 
-                # 재시작 후에도 방금 적용한 값이 그대로 표출되도록 블루프린트에
-                # 영속화한다(단일/다중 레이아웃이 이 다이얼로그를 공유하므로 두 곳
+                # 실행 중 방금 적용한 값이 유지되도록 블루프린트에
+                # 저장한다(단일/다중 레이아웃이 이 다이얼로그를 공유하므로 두 곳
                 # 모두 여기서 함께 저장된다). collect_widgets가 없으면(단일의 "⚙
                 # 추출 설정" 버튼처럼 collect 인자 없이 열린 경우) 추출 설정만 저장한다.
                 settings_patch = {"output_settings": self.output_info}

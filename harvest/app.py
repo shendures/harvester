@@ -117,6 +117,8 @@ def main():
         sys.exit(0)
     instance_server = start_instance_server()
 
+    # 중복 실행 검사 뒤에 둔다 — 두 번째 실행이 켜져 있는 앱의 설정을 지우면 안 된다
+    conf.BlueprintStorage().reset_user_settings()
     win = create_main_window()
 
     # 창 생성 이전에 conf.py에서 쌓인 경고/오류를 로그 뷰어로 한꺼번에 전달한다.

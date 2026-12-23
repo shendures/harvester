@@ -37,7 +37,7 @@
 ### 3.1 수집 실행
 
 1. 시작 버튼 → `harvest/gui/trigger/toolbar.py`가 블루프린트와 화면 설정으로 task를 구성하고 `BlueprintStorage`에 저장한 뒤 시작을 요청한다.
-2. `harvest/gui/trigger/main_window.py`가 `MultiprocessWorker`(QThread)를 기동한다. 워커가 `utility.generate_combined_urls()`로 URL 목록(`${keywords:...}` 전개)을 만든다. `${page:...}`가 있으면 전체 URL 수를 미리 알 수 없어 응답 URL을 템플릿과 대조한다. URL에 예약 자리 `${input1}`, `${input2}` …가 있으면 전개 전에 `utility.apply_keywords()`가 블루프린트의 `keywords`로 바꾼다. 수동·다중·스케줄과 자식 스파이더가 모두 워커를 지나므로 이 한 곳에서만 적용한다. 키워드가 빈 자리, 번호 없는 `${input}`은 수집 실패로 처리한다. 화면의 수집 시작은 빈 칸과 자리 표기 오류를 먼저 경고하고 멈춘다. 키워드 "적용"은 빈 칸만 검사한다(창에서 URL을 고칠 수 없음). 스케줄 실행은 팝업 없이 로그 오류만 남긴다.
+2. `harvest/gui/trigger/main_window.py`가 `MultiprocessWorker`(QThread)를 기동한다. 워커가 `utility.generate_combined_urls()`로 URL 목록(`${keywords:...}` 전개)을 만든다. `${page:...}`가 있으면 전체 URL 수를 미리 알 수 없어 응답 URL을 템플릿과 대조한다. URL에 예약 자리 `${input1}`, `${input2}` …가 있으면 전개 전에 `utility.apply_keywords()`가 블루프린트의 `keywords`로 바꾼다. 수동·다중·스케줄과 자식 스파이더가 모두 워커를 지나므로 이 한 곳에서만 적용한다. 스케줄 실행의 `keywords`는 블루프린트가 아니라 스케줄에 저장된 값이다. 키워드가 빈 자리, 번호 없는 `${input}`은 수집 실패로 처리한다. 화면의 수집 시작은 빈 칸과 자리 표기 오류를 먼저 경고하고 멈춘다. 키워드 "적용"은 빈 칸만 검사한다(창에서 URL을 고칠 수 없음). 스케줄 실행은 팝업 없이 로그 오류만 남긴다.
 3. `multiprocessing.Process(run_spider)`로 별도 프로세스를 띄운다. Twisted 리액터는 재시작할 수 없어 수집마다 새 프로세스를 쓴다. `engine.get_spider()`가 스파이더 5종 중 하나를 고른다.
 4. 스파이더가 요청을 만들고(`glean` → `engine`), 미들웨어가 UA·쿠키 랜덤화, 프록시 레이트리밋, 지연 측정을 처리한다. 응답을 추출해 `DonasItem`으로 적재한다.
 5. `harvest/crawler/scraper/pipelines.py`가 `RESULT_INFO:{json}`을 stdout에 출력한다(응답을 받지 못한 요청은 `engine.handle_request_failure()`가 같은 형식으로 직접 출력한다. 프록시 한도로 다시 예약한 요청(`RequeuedRequest`)은 결과가 나중에 오므로 출력하지 않는다). 자식의 stdout은 큐를 거쳐 부모에 도착한다.
@@ -158,7 +158,7 @@
 ]
 ```
 
-`callback_url`은 페이지네이션(`${page:시작:증가}`)과 키워드 확장(`${keywords:...}`)을 지원한다. 키워드 설정 대상은 `tb_blueprint.use_keyword`가 TRUE이고 `callback_url`에 `${input1}`, `${input2}` …(번호는 1 이상 정수, 같은 번호를 여러 곳에 쓰면 입력칸은 1개이고 같은 값이 들어간다)를 둔다. `${input1:지역}`처럼 `:` 뒤에 설명을 적으면 입력칸 제목·placeholder·경고에 표시한다. 설명에는 `{}<>`를 쓸 수 없고, 저장 키는 번호뿐이다. 입력한 키워드는 `request_info.json`의 `keywords`에 `{"번호": [키워드]}`로 저장하며 파일을 재생성하면 사라진다.
+`callback_url`은 페이지네이션(`${page:시작:증가}`)과 키워드 확장(`${keywords:...}`)을 지원한다. 키워드 설정 대상은 `tb_blueprint.use_keyword`가 TRUE이고 `callback_url`에 `${input1}`, `${input2}` …(번호는 1 이상 정수, 같은 번호를 여러 곳에 쓰면 입력칸은 1개이고 같은 값이 들어간다)를 둔다. `${input1:지역}`처럼 `:` 뒤에 설명을 적으면 입력칸 제목·placeholder·경고에 표시한다. 설명에는 `{}<>`를 쓸 수 없고, 저장 키는 번호뿐이다. 입력한 키워드는 `request_info.json`의 `keywords`에 `{"번호": [키워드]}`로 저장하며 파일을 재생성하거나 앱을 다시 시작하면 사라진다. 스케줄은 등록·수정 창에서 입력한 키워드를 `schedules.json`에 따로 저장한다. 앱은 시작할 때(중복 실행 검사 뒤) 블루프린트의 `collect_settings`·`output_settings`·`keywords`·`refine_settings`를 지운다(`BlueprintStorage.reset_user_settings()`).
 
 페이지네이션은 끝 값이 없어 스파이더가 한 페이지씩 순차 요청한다(키워드 조합마다 독립). 다음 중 하나면 멈춘다.
 
