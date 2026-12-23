@@ -2,6 +2,8 @@ import sys
 import os
 import re
 import itertools
+import contextlib
+import uuid
 from collections import Counter
 import urllib.parse
 from typing import Optional, Any
@@ -82,6 +84,19 @@ def config_data_dir(app_name: Optional[str] = None) -> str:
     if hasattr(sys, '_MEIPASS'):
         return data_dir(app_name)
     return config_dir()
+
+
+@contextlib.contextmanager
+def atomic_open(path: str, **open_kwargs):
+    """임시 파일에 다 쓴 뒤 교체한다 — 쓰다 실패하면 기존 파일은 그대로 남는다."""
+    tmp_path = f"{path}.{uuid.uuid4().hex[:8]}.tmp"   # 같은 대상을 쓰는 호출끼리 겹치지 않게 한다
+    try:
+        with open(tmp_path, "x", **open_kwargs) as f:
+            yield f
+        os.replace(tmp_path, path)
+    finally:
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
 
 
 def transform_to_json(_variable):

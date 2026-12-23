@@ -177,6 +177,8 @@ pyrightconfig.json
 
 # etc
 request_info.json
+request_info.json.corrupt
+request_info.json.*.tmp
 schedules.json
 stats_history.json
 stats_history.json.*

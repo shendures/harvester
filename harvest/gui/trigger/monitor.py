@@ -1,6 +1,7 @@
 # trigger/monitor.py
 # MonitorPageSingle의 필터·상세·추출·다이얼로그 메서드(MonitorPageTriggers).
 
+import io
 import os
 import csv
 import json
@@ -1065,12 +1066,9 @@ class MonitorPageTriggers:
                     delimiter = extract_cfg["file"]["file_delimiter"]
                     encoding = utility.resolve_csv_encoding(extract_cfg["file"].get("file_encoding"))
                     if save_type is None:
-                        final_file_name = _next_available_name(
-                            file_name, "{base} ({count})",
-                            lambda name: os.path.exists(os.path.join(file_path, f"{name}.csv")),
-                        )
-                        with open(os.path.join(file_path, f"{final_file_name}.csv"),
-                                  mode='w', encoding=encoding, newline='') as f:
+                        final_file_name = self._new_file_name(file_path, file_name, "csv")
+                        with utility.atomic_open(os.path.join(file_path, f"{final_file_name}.csv"),
+                                                 encoding=encoding, newline='') as f:
                             writer = csv.DictWriter(f, fieldnames=headers, delimiter=delimiter)
                             writer.writeheader()
                             writer.writerows(data)
@@ -1090,12 +1088,14 @@ class MonitorPageTriggers:
                             )
                             if reply == QMessageBox.StandardButton.No:
                                 return self._log_save_cancelled(lm)
-                        with open(os.path.join(file_path, f"{file_name}.json"), 'w', encoding='utf-8') as f:
+                        with utility.atomic_open(os.path.join(file_path, f"{file_name}.json"), encoding='utf-8') as f:
                             json.dump(data, f, ensure_ascii=False, indent=4)
                         if lm:
                             lm.append_log("ok", f"JSON 저장 완료 — {len(data)}건을 '{file_name}.json'에 저장")
                     else:
                         level = self._write_json_unattended(file_path, file_name, data, save_type, lm)
+                else:
+                    raise ValueError(f"지원하지 않는 파일 형식: {file_format} — CSV 또는 JSON으로 다시 설정해 주세요.")
 
                 # 스케줄(무인) 실행은 저장 폴더를 여는 사람이 없으므로 설정값과
                 # 무관하게 항상 열지 않는다 — 고정값으로 강제. 스케줄 자체 저장
@@ -1202,69 +1202,80 @@ class MonitorPageTriggers:
             if lm:
                 lm.append_log("warn", "저장 폴더 열기 실패 — 저장은 완료됨")
 
+    @staticmethod
+    def _new_file_name(file_path, file_name, ext) -> str:
+        """이미 있는 파일을 피해 '이름 (n)'을 고른다."""
+        return _next_available_name(
+            file_name, "{base} ({count})",
+            lambda name: os.path.exists(os.path.join(file_path, f"{name}.{ext}")),
+        )
+
     def _write_csv_unattended(self, file_path, file_name, delimiter, headers, data, save_type, lm=None, encoding='utf-8-sig'):
         """무인(스케줄) 실행 전용 — save_type("new"/"overwrite"/"append")에 따라 CSV를 모달 없이 저장합니다."""
         full_path = os.path.join(file_path, f"{file_name}.csv")
-        if save_type == "new":
-            final_file_name = _next_available_name(
-                file_name, "{base} ({count})",
-                lambda name: os.path.exists(os.path.join(file_path, f"{name}.csv")),
-            )
+        if save_type == "append" and os.path.exists(full_path):
+            try:
+                with open(full_path, encoding=encoding, newline='') as f:
+                    text = f.read()
+                existing = next(csv.reader(io.StringIO(text), delimiter=delimiter), None)
+            except (OSError, UnicodeError, csv.Error) as e:
+                logger.error("[monitor] CSV 무인 저장 — 기존 파일 읽기 실패 (%s): %s", file_name, e)
+                existing = []
+            if existing is None or sorted(existing) == sorted(headers):
+                if existing and not text.endswith(("\r", "\n")):
+                    text += "\r\n"   # 마지막 줄에 새 행이 붙지 않게 한다
+                # 기존 내용까지 임시 파일에 다시 써서, 도중에 실패해도 원본이 남게 한다
+                with utility.atomic_open(full_path, encoding=encoding, newline='') as f:
+                    f.write(text if existing else "")
+                    writer = csv.DictWriter(f, fieldnames=existing or headers, delimiter=delimiter)
+                    if existing is None:
+                        writer.writeheader()
+                    writer.writerows(data)
+                if lm:
+                    lm.append_log("ok", f"CSV 저장 완료 — {len(data)}건을 '{file_name}.csv'에 저장")
+                return
+            if lm:
+                lm.append_log("warn", f"'{file_name}.csv' 열 구성이 달라 이어 쓰지 않고 새 파일로 저장")
+        if save_type != "overwrite":
+            final_file_name = self._new_file_name(file_path, file_name, "csv")
             if final_file_name != file_name and lm:
                 lm.append_log("info", f"'{file_name}.csv' 파일 이미 존재 — '{final_file_name}.csv'(으)로 새로 저장")
             full_path = os.path.join(file_path, f"{final_file_name}.csv")
-            mode, write_header = 'w', True
-        elif save_type == "overwrite":
-            mode, write_header = 'w', True
-        else:  # "append"
-            write_header = not os.path.exists(full_path)
-            mode = 'a'
-        with open(full_path, mode=mode, encoding=encoding, newline='') as f:
+        with utility.atomic_open(full_path, encoding=encoding, newline='') as f:
             writer = csv.DictWriter(f, fieldnames=headers, delimiter=delimiter)
-            if write_header:
-                writer.writeheader()
+            writer.writeheader()
             writer.writerows(data)
         if lm:
             lm.append_log("ok", f"CSV 저장 완료 — {len(data)}건을 '{os.path.basename(full_path)}'에 저장")
 
     def _write_json_unattended(self, file_path, file_name, data, save_type, lm):
         """무인(스케줄) 실행 전용 — save_type("new"/"overwrite"/"append")에 따라 JSON을 모달 없이 저장하고
-        로그 플래그를 반환합니다 — 이어쓰기에서 기존 내용을 대체했으면 "warn", 아니면 "ok"."""
+        로그 플래그를 반환합니다 — 이어쓰기를 못 해 새 파일로 저장했으면 "warn", 아니면 "ok"."""
         level = "ok"
         full_path = os.path.join(file_path, f"{file_name}.json")
-        if save_type == "new" and os.path.exists(full_path):
-            final_file_name = _next_available_name(
-                file_name, "{base} ({count})",
-                lambda name: os.path.exists(os.path.join(file_path, f"{name}.json")),
-            )
-            if lm:
-                lm.append_log("info", f"'{file_name}.json' 파일 이미 존재 — '{final_file_name}.json'(으)로 새로 저장")
-            full_path = os.path.join(file_path, f"{final_file_name}.json")
-            out_data = data
-        elif save_type == "append" and os.path.exists(full_path):
+        out_data = data
+        use_new_name = save_type == "new"
+        if save_type == "append" and os.path.exists(full_path):
             try:
                 with open(full_path, 'r', encoding='utf-8') as f:
                     existing = json.load(f)
-                if isinstance(existing, list):
-                    out_data = existing + data
-                else:
-                    out_data = data
-                    level = "warn"
-                    if lm:
-                        lm.append_log("warn", f"'{file_name}.json' 기존 내용 배열 아님 — 새 데이터로 대체")
-            except Exception as e:
-                out_data = data
-                level = "warn"
-                logger.error("[monitor] JSON 무인 저장 — 기존 파일 읽기 실패 (%s): %s", file_name, e)
+                if not isinstance(existing, list):
+                    raise ValueError("기존 내용이 배열이 아님")
+                out_data = existing + data
+            except (OSError, ValueError) as e:
+                level, use_new_name = "warn", True
+                logger.error("[monitor] JSON 무인 저장 — 기존 파일에 이어쓰기 실패 (%s): %s", file_name, e)
                 if lm:
-                    lm.append_log("warn", f"'{file_name}.json' 기존 파일 읽기 실패 — 새로 저장")
-        else:  # "overwrite", 또는 파일이 없는 "new"/"append"
-            out_data = data
-        with open(full_path, 'w', encoding='utf-8') as f:
+                    lm.append_log("warn", f"'{file_name}.json'에 이어 쓸 수 없어 새 파일로 저장 — 기존 파일 유지")
+        if use_new_name:
+            final_file_name = self._new_file_name(file_path, file_name, "json")
+            if final_file_name != file_name and lm:
+                lm.append_log("info", f"'{file_name}.json' 파일 이미 존재 — '{final_file_name}.json'(으)로 새로 저장")
+            full_path = os.path.join(file_path, f"{final_file_name}.json")
+        with utility.atomic_open(full_path, encoding='utf-8') as f:
             json.dump(out_data, f, ensure_ascii=False, indent=4)
         if lm:
-            note = " (기존 내용 대체)" if level == "warn" else ""
-            lm.append_log(level, f"JSON 저장 완료{note} — {len(data)}건을 '{os.path.basename(full_path)}'에 저장")
+            lm.append_log(level, f"JSON 저장 완료 — {len(data)}건을 '{os.path.basename(full_path)}'에 저장")
         return level
 
     def _save_db_unattended(self, db_info, data, save_type, lm):

@@ -125,6 +125,8 @@ class SessionSettingsPage(QWidget, SessionSettingsPageTriggers):
         no_item.setForeground(QColor(TEXT_SECONDARY))
         no_item.setTextAlignment(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignHCenter)
         no_item.setFlags(no_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+        # 정렬하면 표의 행 번호와 _proxy_rows 순서가 어긋난다 — 행 데이터는 이 값으로 찾는다
+        no_item.setData(Qt.ItemDataRole.UserRole, id(data))
         t.setItem(r, 0, no_item)
 
         color_map = {"HTTP": BLUE, "HTTPS": BLUE, "SOCKS5": PURPLE, "SOCKS4": AMBER}

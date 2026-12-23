@@ -406,7 +406,6 @@ def extract_data_from_root(root: Selector, _items: Dict[str, str]) -> List[Dict[
     """
 
     result_map = {}
-    row_count = 0
 
     for column_name, relative_xpath in _items.items():
         extracted_nodes = root.xpath(relative_xpath)
@@ -422,27 +421,15 @@ def extract_data_from_root(root: Selector, _items: Dict[str, str]) -> List[Dict[
                 value = re.sub('<.+?>', ' ', node.xpath(".").get(default='').strip(), 0).strip()
             values.append(value)
 
-        if len(values) != 0:
-            result_map[column_name] = values
-        elif len(values) == 0:
-            result_map[column_name] = [None]
+        result_map[column_name] = values
 
-        if row_count == 0:
-            row_count = len(values)
-        elif len(values) != row_count:
-            print(f"⚠️ 경고: '{column_name}' 컬럼의 데이터 수({len(values)})가 기준 수({row_count})와 일치하지 않습니다. 매핑 오류가 발생할 수 있습니다.")
+    # 값이 하나도 없어도 결측값 행 하나는 남긴다
+    row_count = max([1, *map(len, result_map.values())]) if result_map else 0
 
-    zipped_data = zip(*result_map.values())
-
-    column_names = list(result_map.keys())
-
-    final_list = []
-
-    for row_values in zipped_data:
-        row_dict = dict(zip(column_names, row_values))
-        final_list.append(row_dict)
-
-    return final_list
+    return [
+        {column: values[i] if i < len(values) else None for column, values in result_map.items()}
+        for i in range(row_count)
+    ]
 
 
 def set_item_loader(response, collect_info, data):
