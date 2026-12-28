@@ -75,6 +75,7 @@
 | 12-23 | `fix/root-only-columns` | 컬럼 미지정 대상의 결과 화면 표시 수정 | `conditions.items`에 `root`만 있으면 결과 테이블 컬럼이 0개라 수집은 성공해도 `NO` 열만 보이고 모든 행이 전체 null·중복으로 집계 | 컬럼 지정이 없으면 수집 데이터의 키를 컬럼으로 사용(`_result_columns`) | offscreen에서 `bhc` 실제 수집 2,132행·null 0·중복 0, 정제·비교 탭 확인. Windows GUI 미확인 |
 | 12-24 | `fix/critical-data-loss-and-crash`(미커밋) | 점검에서 확인한 데이터 유실·강제 종료·스케줄 정지 8건 수정 | 행별 키 차이·중첩 값의 저장/정제 실패, 슬롯 예외로 앱 종료, 실행 중 워커 교체, MySQL 덮어쓰기 유실 등([ISSUES.md](ISSUES.md) ㉞·㊷~㊽) | 저장 열·타입을 전체 데이터로 결정, 전역 예외 훅, `_busy` 대기 큐, MySQL 임시 테이블 교체, 타이머 60초 분할, 하위 프로세스 종료 | PostgreSQL 15·MySQL 8.4 실서버, offscreen 실제 메인 창 수집·자동 저장. Windows 확인 미실행 |
 | 2026-12-29 | - | 새 환경 설치 결함 3건 수정 | 설치 테스트에서 clone 기동 실패, 설정 없을 때 크래시, SOCKS 수집 실패 확인 ([ISSUES.md](ISSUES.md) ㊾~(51)) | `config/env` 추적, 안내창 후 종료, SOCKS 선택지 제거 | 임시 clone·격리 사본에서 기동·프록시·화면 확인. Windows exe 미확인 |
+| 2026-12-29 | `chore/remove-create-ini` | `env/create_ini.py` 제거 | 다시 실행하면 기존 `database.ini`를 기본값으로 덮어씀 | 파일 삭제, `database.ini`는 직접 작성하도록 문서 수정 | 참조 검색, 모듈 import 확인. 앱 실행 미확인 |
 
 \* 원문에 날짜가 명시되지 않아 최초 감사 기간(2026-07-03~07-04, 다음 명시적 날짜인 PR #10의 2026-07-05 이전)으로 추정한 값입니다.
 
