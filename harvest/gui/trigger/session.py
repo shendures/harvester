@@ -305,7 +305,7 @@ class SessionSettingsPageTriggers:
         proto_row = QHBoxLayout()
         proto_row.addWidget(parts.make_label("프로토콜", TEXT_SECONDARY, 12))
         proto_cb = QComboBox()
-        proto_cb.addItems(["HTTP", "HTTPS", "SOCKS4", "SOCKS5"])
+        proto_cb.addItems(["HTTP", "HTTPS"])
         proto_row.addWidget(proto_cb, 1)
         root.addLayout(proto_row)
         root.addSpacing(10)
