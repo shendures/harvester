@@ -7,8 +7,8 @@
 > 표 안의 파일 경로·문서명은 작성 시점의 기록이므로 보존합니다(최상위 `conf.py`·`layout/`·`trigger/`·`scraper/` 등은 이후 `harvest/` 패키지로 옮겨졌고, 이전 경로 대응은 [MODULE_SPEC.md](MODULE_SPEC.md) 참고). 2026-09-28 정리 전 커밋 메시지의 이슈 번호는 현재 번호와 다를 수 있습니다.
 
 - **최초 감사 일자**: 2026-07-03 ~ 2026-07-04
-- **최신 갱신**: 2026-12-24
-- **현황**: 해결 31건 · 미해결 2건 · 보류 1건
+- **최신 갱신**: 2026-12-29
+- **현황**: 해결 34건 · 미해결 2건 · 보류 1건
 
 > **작성 규칙**: 해결된 이슈(✅)는 §1 표(`# | 이슈 | 위치 | 원인 | 해결 | PR/커밋`)에 한 행으로 추가합니다.
 > 미해결(❌)·보류(⏸) 이슈는 표에 넣지 않고 §2에 `### 항목명 — 상태 (날짜)` 헤딩과 `위치/상세/사유·필요 조치` 불릿 리스트로 작성합니다 — 표 셀에는 진행 중인 원인 분석·대안 검토 같은 긴 서술이 담기지 않기 때문입니다.
@@ -16,7 +16,7 @@
 
 ---
 
-## 1. 해결된 이슈 (31건)
+## 1. 해결된 이슈 (34건)
 
 | # | 이슈 | 위치 | 원인 | 해결 | PR/커밋 |
 |---|---|---|---|---|---|
@@ -51,6 +51,9 @@
 | ㊻ | MySQL 덮어쓰기 중 입력이 실패하면 기존 테이블 유실 | `harvest/core/db_conn.py:_replace_mysql_table()` | `DROP → CREATE → INSERT`인데 MySQL DDL은 바로 확정된다 | 임시 테이블에 넣은 뒤 `RENAME TABLE`로 교체(`ALTER` 권한 필요). 이전 테이블을 지울 수 없으면(외래 키 참조) 이름을 되돌리고 저장 실패. MySQL 8.4에서 입력 실패·외래 키 참조 시 보존 확인 | - |
 | ㊼ | 렌더링 수집 중지 시 chromedriver·Chrome 프로세스 누적 | `harvest/crawler/worker.py:_terminate_process()` | Windows의 `terminate()`는 자식 프로세스만 끝낸다 | 먼저 `taskkill /F /T`로 하위까지 종료. Windows 확인 필요 | - |
 | ㊽ | 스케줄이 늦게 실행될 수 있음 | `harvest/gui/trigger/scheduler.py` | 최대 7일짜리 타이머의 5% 오차와 PC 절전 | 60초 단위로 남은 시간을 다시 계산, 이른 만료는 재등록. 절전 복귀는 Windows 확인 필요 | - |
+| ㊾ | `git clone` 설치본이 `ModuleNotFoundError: harvest.config.env`로 기동 실패 | `.gitignore` | 가상환경용 `env/` 규칙이 `harvest/config/env/`까지 제외 | 폴더는 추적하고 `database.ini`만 제외 | - |
+| ㊿ | `request_info.json`이 없거나 비면 기동 중 `TypeError` | `harvest/app.py` | 기본값 블루프린트의 `conditions`가 `None`인 채 창을 만듦 | 쓸 수 있는 설정이 없으면 안내창을 띄우고 종료(`exit_if_no_blueprint()`) | - |
+| (51) | SOCKS 프록시를 고르면 수집이 `Unsupported scheme`으로 실패 | `harvest/gui/trigger/session.py` | Scrapy가 SOCKS를 지원하지 않는데 선택지에 있었음 | 선택지를 HTTP·HTTPS로 제한. 이전에 SOCKS로 저장한 스케줄은 계속 실패하므로 다시 저장 | - |
 
 ---
 

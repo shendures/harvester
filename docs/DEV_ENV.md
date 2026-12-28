@@ -15,7 +15,7 @@
 | Chrome | — | JS 렌더링 수집(`webdriver-manager`가 드라이버를 설치) |
 | PostgreSQL | — | 블루프린트 원본 DB(`tb_blueprint`). 빌드와 `harvest/config/create_request_info.py`에 필요. 수집 결과 저장에는 MySQL·MongoDB도 지원 |
 
-주요 의존성 용도: Scrapy·Twisted(크롤링), PyQt6(GUI), lxml·parsel(파싱), xmltodict(XML), selenium(렌더링), pymongo·PyMySQL·psycopg2·SQLAlchemy(DB). `furl`·`python-dotenv`·`mysqlclient`는 requirements.txt에 있으나 코드에서 쓰지 않는다.
+주요 의존성 용도: Scrapy·Twisted(크롤링), PyQt6(GUI), lxml·parsel(파싱), xmltodict(XML), selenium(렌더링), pymongo·PyMySQL·psycopg2·SQLAlchemy(DB). requirements.txt에는 코드에서 직접 쓰는 패키지만 적는다. lxml·parsel은 Scrapy가 함께 설치한다. PostgreSQL 드라이버는 Windows에서 `psycopg2`, WSL에서 `psycopg2-binary`가 설치된다.
 
 ## 설치 및 설정
 
@@ -26,7 +26,8 @@
    source .venv/bin/activate          # Windows PowerShell: .\.venv\Scripts\Activate.ps1
    pip install -r requirements.txt
    ```
-3. `harvest/config/env/database.ini`를 준비한다(`env/`는 `.gitignore` 대상이라 머신마다 개별 준비).
+3. `harvest/config/env/database.ini`를 준비한다(이 파일은 `.gitignore` 대상이라 머신마다 개별 준비).
+4. `harvest/config/request_info.json`을 만든다(git 미추적). `scripts/create-request-info.sh`(Windows는 `.ps1`)가 `database.ini`의 DB에서 만든다. 없으면 앱이 안내창을 띄우고 종료한다.
 
 | 환경 변수 또는 설정 파일 | 용도 | 준비 방법 |
 |---|---|---|
