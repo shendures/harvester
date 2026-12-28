@@ -31,7 +31,7 @@
 
 | 환경 변수 또는 설정 파일 | 용도 | 준비 방법 |
 |---|---|---|
-| `harvest/config/env/database.ini` | `tb_blueprint` 조회와 DB 연동 | `python harvest/config/env/create_ini.py`로 같은 폴더에 템플릿을 만든 뒤 호스트·계정을 채운다. **섹션명 `[PostgreSQL]`과 그 안의 `db_env = PostgreSQL`을 모두 대소문자 그대로** 써야 한다(`db_conn.read_db_data()`가 `db_env == "PostgreSQL"`만 처리하고 아니면 빈 목록을 반환한다). 템플릿은 둘 다 소문자이므로 직접 고쳐야 한다. 비밀번호 같은 값은 문서나 커밋에 넣지 않는다 |
+| `harvest/config/env/database.ini` | `tb_blueprint` 조회와 DB 연동 | 직접 만든다. 섹션 `[PostgreSQL]`에 `db_env`·`host`·`port`·`database`·`user`·`password`를 적는다. **섹션명 `[PostgreSQL]`과 그 안의 `db_env = PostgreSQL`을 모두 대소문자 그대로** 써야 한다(`db_conn.read_db_data()`가 `db_env == "PostgreSQL"`만 처리하고 아니면 빈 목록을 반환한다). 비밀번호 같은 값은 문서나 커밋에 넣지 않는다 |
 | `harvest/config/request_info.json` | 블루프린트 목록 | 빌드 시 `scripts/build-exe.ps1`의 매니페스트 단계가 DB에서 만들어 덮어쓴다. 로컬에서 직접 고치면 다음 빌드에 반영되지 않는다 |
 | `harvest/config/render/`·`login/`·`refine/` | 사이트별 플러그인 | 수집 설정 폴더 안의 개발 전용 폴더. git 미추적이며 [아래](#커스텀-규칙-개발검증배포) 참고 |
 
