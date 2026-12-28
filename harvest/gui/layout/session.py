@@ -11,7 +11,7 @@ from harvest.gui.trigger import SessionSettingsPageTriggers
 from harvest.gui.style import NoFocusDelegate
 from .common import (
     theme, parts, build_scroll_body, make_header_table,
-    TEXT_SECONDARY, TEXT_PRIMARY, ACCENT, ACCENT_HOVER, BLUE, PURPLE, AMBER,
+    TEXT_SECONDARY, TEXT_PRIMARY, ACCENT, ACCENT_HOVER, BLUE,
 )
 
 
@@ -129,7 +129,7 @@ class SessionSettingsPage(QWidget, SessionSettingsPageTriggers):
         no_item.setData(Qt.ItemDataRole.UserRole, id(data))
         t.setItem(r, 0, no_item)
 
-        color_map = {"HTTP": BLUE, "HTTPS": BLUE, "SOCKS5": PURPLE, "SOCKS4": AMBER}
+        color_map = {"HTTP": BLUE, "HTTPS": BLUE}
         proto_item = QTableWidgetItem(data["protocol"])
         proto_item.setForeground(QColor(color_map.get(data["protocol"], TEXT_SECONDARY)))
         proto_item.setTextAlignment(align)
