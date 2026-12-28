@@ -1,9 +1,11 @@
 import os
+import re
 import sys
 import json
 import time
 import logging
 import multiprocessing
+import subprocess
 from datetime import datetime
 from harvest.core import utility
 from harvest.crawler import engine
@@ -11,25 +13,25 @@ from harvest.core import customized_settings
 from scrapy.crawler import CrawlerProcess
 from scrapy.utils.project import get_project_settings
 from PyQt6.QtCore import QThread, pyqtSignal
-from harvest.core.conf import DataStore
+from harvest.core.conf import DataStore, get_spider_mode
 import queue as _queue
 
 logger = logging.getLogger(__name__)
 
+TASKKILL_TIMEOUT_SECONDS = 5
 
-def count_field_fill(records: list) -> tuple:
-    """추출된 레코드의 (전체 필드, 빈 필드, 값이 하나라도 있는 행) 수를 센다.
-    None·공백·null 표기는 빈 값이며, dict가 아닌 레코드는 건너뛴다."""
-    cells = empty = non_empty = 0
-    for record in records:
-        if not isinstance(record, dict):
-            continue
-        blanks = sum(1 for v in record.values()
-                     if v is None or (isinstance(v, str) and v.strip().lower() in ("", "none", "null", "n/a")))
-        cells += len(record)
-        empty += blanks
-        non_empty += len(record) > blanks
-    return cells, empty, non_empty
+
+def _kill_process_tree(pid: int) -> None:
+    """Windows의 terminate()는 그 프로세스만 끝내 chromedriver·Chrome이 남으므로 하위 프로세스까지 종료한다."""
+    if sys.platform != "win32":
+        return
+    try:
+        subprocess.run(
+            ["taskkill", "/F", "/T", "/PID", str(pid)], capture_output=True,
+            timeout=TASKKILL_TIMEOUT_SECONDS, creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+    except (OSError, subprocess.SubprocessError) as e:
+        logger.warning("[_kill_process_tree] 하위 프로세스 종료 실패: %s", e)
 
 
 class QueueWriter:
@@ -60,7 +62,6 @@ class MultiprocessWorker(QThread):
     DataStore를 직접 참조하지 않습니다.
     """
 
-    progress     = pyqtSignal(int, int)
     new_row      = pyqtSignal(dict)
     log_message  = pyqtSignal(str, str)   # (level: str, message: str)
     finished     = pyqtSignal(dict, dict) # (task, summary)
@@ -74,11 +75,17 @@ class MultiprocessWorker(QThread):
         self._running  = True
         self._aborted  = False   # Scrapy 실행 자체 실패(EXECUTOR_STATUS: FAILED) — 사용자 중단과 구분
         self._abort_reason = ""
+        self._run_error    = ""  # 시작 실패·비정상 종료 이유 — 응답이 0건이면 실행 실패, 있으면 일부 누락으로 판정
         self._errors   = 0
+        self._extract_warnings = 0   # 200 응답인데 추출 0건이거나 추출 규칙 오류인 응답 수
+        self._notices  = 0           # 자식 프로세스가 보고한 경고·오류 수
         self._done     = 0
         self._skipped  = 0   # URL 불일치로 skip된 응답 수 (중복 응답 skip은 미포함)
         self._resp_times: list[float] = []
         self._request_results: dict[str, dict] = {}   # 요청 URL → 응답 결과(세션 이력의 요청 상세용)
+        # 페이지 규칙 URL은 미리 알 수 없어, 응답 URL을 이 정규식과 대조해 대상에 추가한다
+        self._page_patterns: list = []
+        self._paged_urls: list[str] = []
         self.total        = None
         self._started_at: datetime | None = None
         self.store     = DataStore()
@@ -97,6 +104,8 @@ class MultiprocessWorker(QThread):
         #        기존: stop()이 run() 시작 전에 호출되면 finally에서 TypeError 발생
         self._started_at = datetime.now()
 
+        # 설정 키가 빠져도 finished가 나와야 메인 창이 대기 큐를 이어 간다
+        self.task = {"callback_url": "", "threads": 4, "delay": 1.0, **self.task}
         callback_url = self.task["callback_url"]
         threads      = self.task["threads"]
         delay        = self.task["delay"]
@@ -105,26 +114,51 @@ class MultiprocessWorker(QThread):
         method       = (self.task.get("conditions") or {}).get("method") or "GET"
         requested_urls: list[str] = []
         try:
+            callback_url = utility.apply_keywords(callback_url, self.task)
+            self.task = {**self.task, "callback_url": callback_url}  # 자식 스파이더도 같은 URL을 쓴다
             generated_urls = utility.generate_combined_urls(callback_url)
-            url_list       = set(generated_urls)
-            requested_urls = list(dict.fromkeys(generated_urls))  # 생성 순서 유지 + 중복 제거
-            total          = len(url_list)
+            is_detail = get_spider_mode(self.task) == "detail"
+            if is_detail or utility.has_page_rule(callback_url):
+                # 페이지·상세 URL은 미리 알 수 없으므로 total=0(미정)으로 둔다.
+                # 상세 수집의 목록 URL은 성공하면 결과가 없어 대상에 미리 넣지 않는다(실패만 기록).
+                self._page_patterns = [
+                    utility.page_url_regex(u) if utility.has_page_rule(u) else re.compile(re.escape(u))
+                    for u in generated_urls
+                ]
+                if is_detail:
+                    self._page_patterns.append(
+                        _detail_url_regex((self.task.get("conditions") or {}).get("mainUrl") or ""))
+                url_list       = set()
+                requested_urls = self._paged_urls
+                total          = 0
+            else:
+                url_list       = set(generated_urls)
+                requested_urls = list(dict.fromkeys(generated_urls))  # 생성 순서 유지 + 중복 제거
+                total          = len(url_list)
 
-            if total == 0:
+            if is_detail:
+                self.log_message.emit("info", "수집 준비 — 목록에서 찾은 상세 페이지 요청")
+            elif self._page_patterns:
+                self.log_message.emit("info", "수집 준비 — 데이터가 없을 때까지 페이지 요청")
+            elif total == 0:
                 logger.warning("[DEBUG][run] generate_combined_urls() 반환값이 비어 있음 — callback_url: %s", callback_url)
-                self.log_message.emit("warn", f"수집 대상 URL 생성 실패 — URL 설정 확인 필요 (대상: {callback_url})")
+                self._run_error = f"수집 대상 URL 없음 — URL 설정 확인 필요 (대상: {callback_url})"
             else:
                 logger.debug("[DEBUG][run] url_list 생성 완료 — 총 %d개", total)
-                self.log_message.emit("info", f"총 {total}개 수집 시작")
+                self.log_message.emit("info", f"수집 준비 — URL {total}개")
                 for u in list(url_list)[:5]:   # 최대 5개만 출력 (로그 과부하 방지)
                     logger.debug("[DEBUG][run] url_list 샘플: %s", u)
 
         except Exception as e:
             # [수정] 기존: bare except로 예외 원인을 로그에 남기지 않아 디버깅 불가
             logger.error("[MultiprocessWorker] URL 생성 실패: %s", e)
-            self.log_message.emit("err", f"URL 생성 중 오류 발생: {e}")
+            self._run_error = f"URL 생성 오류: {e}"
             url_list = set()
             total    = 0
+
+        if self._run_error:
+            self._emit_finished(callback_url, total, method, requested_urls)
+            return
 
         self.log_message.emit("info", self._settings_log_line())
 
@@ -153,7 +187,6 @@ class MultiprocessWorker(QThread):
                         )
                     else:
                         self._drain_queue()
-                        self.log_message.emit("warn", "사용자에 의해 중단됨")
                     break
 
                 # ── 큐에서 메시지 읽기 ────────────────
@@ -181,6 +214,9 @@ class MultiprocessWorker(QThread):
                             "[DEBUG][run] drain 완료 — drain 전 _done=%d, drain 후 _done=%d, 추가 수집=%d",
                             pre_drain_done, self._done, self._done - pre_drain_done,
                         )
+                        exit_code = self.process.exitcode
+                        if exit_code and not self._run_error:
+                            self._run_error = f"수집 프로세스 비정상 종료 (코드 {exit_code})"
                         break
                     continue
 
@@ -192,10 +228,14 @@ class MultiprocessWorker(QThread):
             # [수정] 기존: emit("err", e) — e가 Exception 객체라 str 시그널 타입 불일치 → TypeError
             err_msg = str(e)
             logger.error("[MultiprocessWorker] run() 예외: %s", err_msg)
-            self.log_message.emit("err", err_msg)
+            self._run_error = err_msg
+            self._terminate_process()
 
         finally:
-            self._emit_finished(callback_url, total, method, requested_urls)
+            url_count = total
+            if self._page_patterns:
+                url_count = len(url_list)
+            self._emit_finished(callback_url, url_count, method, requested_urls)
 
     def _settings_log_line(self) -> str:
         """수집 설정 카드의 값(Delay/Threads/Timeout/Retry/Auto Save/저장 대상)을 한 줄로 만듭니다."""
@@ -223,14 +263,20 @@ class MultiprocessWorker(QThread):
         if clean_line.startswith("EXECUTOR_STATUS: FAILED"):
             reason = clean_line.replace("EXECUTOR_STATUS: FAILED", "").strip()
             logger.error("[MultiprocessWorker] Scrapy 실행 실패: %s", reason)
-            self.log_message.emit("err", f"Scrapy 실행 실패: {reason}")
             self._aborted = True
             self._abort_reason = reason
             self._running = False  # 루프 종료 유도
             return
 
+        # 시작 실패 — 브라우저를 닫는 자식 프로세스의 정리 작업이 끝나도록 강제 종료하지 않는다
+        if clean_line.startswith(engine.NOT_STARTED_PREFIX):
+            self._run_error = clean_line.removeprefix(engine.NOT_STARTED_PREFIX).strip().splitlines()[0]
+            return
+
         if clean_line.startswith("EXECUTOR_LOG:"):
             level, _, message = clean_line.removeprefix("EXECUTOR_LOG:").partition(":")
+            if level in ("warn", "err"):
+                self._notices += 1
             self.log_message.emit(level, message)
             return
 
@@ -265,12 +311,16 @@ class MultiprocessWorker(QThread):
         reason      = resp_info.get("reason", "")
 
         # [수정] 기존: 중복 판정이 url_map 집계·_done 카운트만 보호하고,
-        #        log_message·store.add_row·new_row.emit·_resp_times·progress·stats_update는
+        #        log_message·store.add_row·new_row.emit·_resp_times·stats_update는
         #        조건 블록 바깥에 있어 중복 응답 시에도 무조건 실행됨.
         #        → Scrapy 비동기 중복 요청으로 동일 URL의 RESULT_INFO가 2회 수신될 때
         #          두 번째 응답의 data가 비어 있으면 UI 테이블에 표출되지 않으면서
-        #          로그·진행률은 정상처럼 갱신되는 불일치 현상 발생.
+        #          로그는 정상처럼 갱신되는 불일치 현상 발생.
         #        → 중복 URL이면 모든 처리를 skip하여 첫 번째 응답만 유효하게 처리.
+        if res_url not in url_list and any(p.fullmatch(res_url) for p in self._page_patterns):
+            url_list.add(res_url)
+            self._paged_urls.append(res_url)
+
         if res_url not in url_list or res_url in processed_urls:
             if res_url in processed_urls:
                 # 중복 응답 — 정상적인 skip
@@ -297,7 +347,7 @@ class MultiprocessWorker(QThread):
         extracted     = resp_info.get("data") or []
         extract_error = resp_info.get("extract_error")
         empty_extract = status_code == 200 and not extracted and not extract_error
-        _, _, non_empty_rows = count_field_fill(extracted)
+        _, _, non_empty_rows = utility.count_field_fill(extracted)
 
         self.store.add_url_map({
             "req_url":       res_url,
@@ -332,7 +382,10 @@ class MultiprocessWorker(QThread):
             level = "err"
             log_text = f"{reason or status_code} ( {res_url} )"
 
-        # 성공은 로그에서 INFO로 표시하되, 통계용 outcome(level)은 "ok"로 유지
+        if level == "warn":
+            self._extract_warnings += 1
+
+        # 요청 1건의 성공은 진행 정보라 INFO로 표시하되, 통계용 outcome(level)은 "ok"로 유지
         log_level = "info" if level == "ok" else level
         self.log_message.emit(log_level, log_text)
         self._request_results[res_url] = {
@@ -345,8 +398,6 @@ class MultiprocessWorker(QThread):
 
         if isinstance(resp_time, (int, float)):
             self._resp_times.append(float(resp_time))
-
-        self.progress.emit(self._done, total)
 
         # [수정] delay / threads — threads 검증은 run() 진입 시 완료됨
         sleep_sec = max(0.05, delay / threads)
@@ -396,6 +447,7 @@ class MultiprocessWorker(QThread):
             return
         try:
             if self.process.is_alive():
+                _kill_process_tree(self.process.pid)   # 부모가 살아 있을 때 해야 하위를 찾는다
                 self.process.terminate()
                 self.process.join(timeout=0.5)
             if self.process.is_alive():
@@ -428,6 +480,13 @@ class MultiprocessWorker(QThread):
         [수정] 기존: _started_at이 None이면 elapsed 계산에서 TypeError 발생
                → _started_at이 None인 경우 경과 시간을 0으로 처리
         """
+        if self._run_error and self._done == 0 and self._running:
+            self._aborted = True
+            self._abort_reason = self._run_error
+        elif self._run_error and self._running:
+            self._notices += 1
+            self.log_message.emit("err", f"수집 도중 오류 — 일부 데이터 누락 가능: {self._run_error}")
+
         now     = datetime.now()
         elapsed = (now - self._started_at).total_seconds() if self._started_at else 0.0
         avg_t   = sum(self._resp_times) / len(self._resp_times) if self._resp_times else 0.0
@@ -460,11 +519,23 @@ class MultiprocessWorker(QThread):
             "finished":    now.strftime("%Y-%m-%d %H:%M:%S"),
             "url_count":   url_count,
             "skipped":     self._skipped,
+            "extract_warnings": self._extract_warnings,
+            "notices":     self._notices,
         }
 
         self.store.add_session(summary)
         self.store.save_stats_history()
         self.finished.emit(self.task, summary)
+
+
+def _detail_url_regex(main_url: str) -> re.Pattern:
+    """상세 URL 틀(mainUrl)에서 만들어질 수 있는 URL과 일치하는 정규식을 만든다.
+    format()은 틀이 잘못되면 예외를 내 스파이더의 실패 기록까지 막으므로 쓰지 않는다."""
+    parts = [part.replace("{{", "{").replace("}}", "}") for part in main_url.split("{detail_kwd}")]
+    head, *rest = map(re.escape, parts)
+    # 자리가 여러 번이면 format()처럼 모두 같은 값이어야 한다.
+    pattern = head + "".join(("(.*)" if i == 0 else r"\1") + part for i, part in enumerate(rest))
+    return re.compile(pattern, re.DOTALL)
 
 
 def _to_request_record(url: str, method: str) -> dict:
@@ -502,7 +573,7 @@ def set_scrapy_settings(settings_dict: dict):
         return settings
 
     # [수정] 필수 키별 기본값 정의 — 누락 시 KeyError 대신 기본값 사용
-    DEFAULTS = {"threads": 4, "delay": 1.0, "timeout": 10}
+    DEFAULTS = {"threads": 4, "delay": 1.0, "timeout": 10, "retry": 2}
     for key, default in DEFAULTS.items():
         if key not in settings_dict:
             logger.warning("[set_scrapy_settings] 키 '%s' 없음, 기본값 %s 사용", key, default)
@@ -524,6 +595,9 @@ def set_scrapy_settings(settings_dict: dict):
     settings.set("CONCURRENT_REQUESTS",   settings_dict["threads"])
     settings.set("DOWNLOAD_DELAY",        settings_dict["delay"])
     settings.set("DOWNLOAD_TIMEOUT",      settings_dict.get("timeout", 10))
+    settings.set("RETRY_TIMES",           settings_dict["retry"])
+    # 렌더링(html_render) 스파이더만 읽는다.
+    settings.set("SELENIUM_HEADLESS",     not settings_dict.get("show_browser", True))
 
     return settings
 
@@ -548,19 +622,18 @@ def run_spider(request_info: dict, queue: multiprocessing.Queue) -> bool:
     sys.stderr  = writer
 
     if not request_info or not isinstance(request_info, dict):
-        print("EXECUTOR_LOG:err:실행 데이터 없음 또는 형식 오류")
+        engine.report_not_started("실행 데이터 없음 또는 형식 오류")
         return False
-
-    settings = set_scrapy_settings(request_info)
-    process  = CrawlerProcess(settings)
 
     # ── 스파이더 등록 ─────────────────────────────────
     try:
+        settings = set_scrapy_settings(request_info)
+        process  = CrawlerProcess(settings)
         spider = engine.get_spider(request_info)
         process.crawl(spider, request_info=request_info)
-        print(f"EXECUTOR_LOG:info:수집 예약 완료: {request_info.get('title', '(제목 없음)')}")
+        print(f"EXECUTOR_LOG:info:수집 시작: {request_info.get('title', '(제목 없음)')}")
     except Exception as e:
-        print(f"EXECUTOR_LOG:err:수집 예약 실패: {e}")
+        engine.report_not_started(f"수집 예약 실패: {e}")
         # 스파이더 등록 실패 시 크롤링 시작 불가 → 즉시 종료
         return False
 

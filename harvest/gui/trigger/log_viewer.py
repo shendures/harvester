@@ -1,43 +1,22 @@
 # trigger/log_viewer.py
-# 전체 로그 확인 모달리스 다이얼로그(LogViewerDialog)와 그 검색창(SearchLineEdit).
+# 전체 로그 확인 모달리스 다이얼로그(LogViewerDialog). 검색창 SearchLineEdit는 harvest/gui/style.py.
 
 from datetime import datetime
+from html import escape
 
 from PyQt6.QtWidgets import (
-    QDialog, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit,
+    QDialog, QVBoxLayout, QHBoxLayout, QLabel,
     QPushButton, QWidget, QTextEdit,
 )
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtGui import QTextDocument, QTextCursor
 
+from harvest.gui.style import SearchLineEdit
 from .common import (
     BG_PRIMARY, BG_HOVER, ACCENT, ACCENT_LIGHT, ACCENT_HOVER,
     TEXT_PRIMARY, TEXT_SECONDARY, TEXT_MUTED, BORDER, RED,
     LOG_LEVEL_COLORS, _default_dialog_qss,
 )
-
-
-class SearchLineEdit(QLineEdit):
-    """
-    한국어 IME 조합 중 글자도 즉시 검색에 반영하는 QLineEdit.
-
-    기본 QLineEdit.textChanged는 IME 조합이 확정(commit)될 때만 발생하므로
-    "수집"을 입력할 때 "수"를 누른 시점에는 신호가 오지 않습니다.
-    inputMethodEvent를 오버라이드하여 preedit(조합 중) 텍스트 변경 시에도
-    composing_changed 시그널을 emit, 실시간 검색을 가능하게 합니다.
-
-    [조합 완료 시 중복 호출 방지]
-    조합 완료 시 inputMethodEvent의 preeditString()이 ""가 되므로
-    committed + "" = committed — textChanged와 동일한 값이 전달됩니다.
-    _run_search() 내부에서 _last_keyword 비교로 중복 탐색을 차단합니다.
-    """
-    composing_changed = pyqtSignal(str)   # 조합 중 포함 전체 텍스트
-
-    def inputMethodEvent(self, event):
-        super().inputMethodEvent(event)       # 기본 IME 처리 유지 (화면 표시 등)
-        preedit   = event.preeditString()
-        committed = self.text()
-        self.composing_changed.emit(committed + preedit)
 
 
 class LogViewerDialog(QDialog):
@@ -46,11 +25,13 @@ class LogViewerDialog(QDialog):
     - LogView를 대체: _html_history 버퍼, append_log(), clear_all(), last_log 시그널 자체 보유
     - 앱 시작 시 싱글턴으로 생성되어 백그라운드에서 로그를 처음부터 축적
     - 닫기(×) 버튼은 hide()로 처리 — 실제 파괴 없이 재오픈 가능
-    - 레벨 필터(ALL / INFO / WARN / ERR) 및 키워드 검색 지원
+    - 레벨 필터(ALL / INFO / OK / WARN / ERR) 및 키워드 검색 지원
     """
 
     # last_log: 하단 상태바에 최신 로그 한 줄을 실시간 전달하는 시그널
     last_log = pyqtSignal(str, str)   # (level, message)
+    # report: 작업 스레드에서도 부를 수 있는 로그 입구 — emit하면 append_log는 메인 스레드에서 실행된다
+    report = pyqtSignal(str, str)     # (level, message)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -65,6 +46,7 @@ class LogViewerDialog(QDialog):
         self.setMinimumSize(520, 320)
         self.setStyleSheet(_default_dialog_qss())
         self._build()
+        self.report.connect(self.append_log)
 
     def append_log(self, level: str, message: str) -> None:
         """
@@ -78,7 +60,7 @@ class LogViewerDialog(QDialog):
         line_html = (
             f'<span style="color:{TEXT_MUTED};">{ts}</span> '
             f'<span style="color:{color}; font-weight:bold;">{tag}</span> '
-            f'<span style="color:{TEXT_SECONDARY};">{message}</span>'
+            f'<span style="color:{TEXT_SECONDARY};">{escape(message)}</span>'
         )
         self._html_history.append((level, line_html))
         if self.isVisible() and self._passes_filter(level):
@@ -121,7 +103,7 @@ class LogViewerDialog(QDialog):
         filter_row = QHBoxLayout()
         filter_row.setSpacing(6)
         self._filter_btns: dict[str, QPushButton] = {}
-        for lv in ["ALL", "INFO", "WARN", "ERR"]:
+        for lv in ["ALL", "INFO", "OK", "WARN", "ERR"]:
             btn = QPushButton(lv)
             btn.setCheckable(True)
             btn.setChecked(lv == "ALL")

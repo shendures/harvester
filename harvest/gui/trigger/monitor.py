@@ -1,6 +1,7 @@
 # trigger/monitor.py
 # MonitorPageSingle의 필터·상세·추출·다이얼로그 메서드(MonitorPageTriggers).
 
+import io
 import os
 import csv
 import json
@@ -28,9 +29,9 @@ from .common import (
     TEXT_MUTED, GREEN, AMBER, RED, ROW_ORIGIN_ROLE,
     _normalize_save_type, _get_log_manager, _get_tray_manager, _boxed_panel_qss,
     _build_output_file_page, _build_output_db_page,
-    _build_collect_settings_fields, _build_modal_dialog, _build_dialog_button_row, _wire_output_mode_toggle,
+    _build_collect_settings_fields, _build_keyword_field, _read_keywords, _warn_empty_keyword_fields, _build_modal_dialog, _build_dialog_button_row, _wire_output_mode_toggle,
     _warn_custom_rule_missing as _common_warn_custom_rule_missing,
-    _handle_custom_rule_toggle,
+    _handle_custom_rule_toggle, _set_custom_rule_row_visible,
 )
 
 logger = logging.getLogger(__name__)
@@ -70,7 +71,7 @@ def _apply_table_search_filter(table, search_box, count_lbl) -> None:
     매칭만으로 표시 여부가 정해진다. table.columnFiltersChanged에 연결해
     두면(호출부 참고) 정렬 직후에도 이 함수가 다시 실행되어, 정렬로 인해
     검색 결과가 풀리지 않는다."""
-    keyword = search_box.text().lower().strip()
+    keyword = search_box.search_text().lower().strip()
     visible = 0
     for r in range(table.rowCount()):
         show = not keyword or any(
@@ -83,8 +84,18 @@ def _apply_table_search_filter(table, search_box, count_lbl) -> None:
     count_lbl.setText(f"{visible} rows")
 
 
+def _header_columns(table) -> list:
+    """NO 열을 뺀 테이블 헤더 이름 — 화면에 그려진 열 순서 그대로다."""
+    return [table.horizontalHeaderItem(i).text() for i in range(1, table.columnCount())]
+
+
 class MonitorPageTriggers:
     """MonitorPageSingle의 필터·상세·추출·다이얼로그 메서드"""
+
+    def _result_columns(self, rows=None) -> list:
+        """items에 컬럼 지정이 없으면(root만) 수집 데이터의 키를 컬럼으로 쓴다."""
+        return self._get_result_columns() or list(dict.fromkeys(
+            key for entry in (rows or self._collected_data) if isinstance(entry, dict) for key in entry))
 
     def _add_realtime_row(self, row: dict):
         self._all_rows.append(row)
@@ -92,8 +103,9 @@ class MonitorPageTriggers:
         data = resp.get("data", [])
         if not isinstance(data, list) or not data:
             return
-        columns = self._get_result_columns()
-        if self.result_table.columnCount() == 0:
+        # 뒤 응답에서 처음 나온 필드는 오른쪽에 열을 덧붙인다 — 기존 열 순서는 그대로다
+        columns = list(dict.fromkeys(_header_columns(self.result_table) + self._result_columns(data)))
+        if self.result_table.columnCount() != len(columns) + 1:
             self.result_table.setColumnCount(len(columns) + 1)
             self.result_table.setHorizontalHeaderLabels(["NO"] + columns)
 
@@ -101,7 +113,8 @@ class MonitorPageTriggers:
         for entry in data:
             if not isinstance(entry, dict):
                 continue
-            entry_key = str(tuple(str(entry.get(c, "")) for c in columns))
+            # 없는 필드는 키에서 빼야, 열이 늘어난 뒤에도 앞서 본 행이 중복으로 잡힌다
+            entry_key = str([(c, str(entry[c])) for c in columns if c in entry])
             is_dup = entry_key in self._existing_keys
             is_empty_row = all(
                 entry.get(c) in (None, "", "null", "None")
@@ -207,6 +220,8 @@ class MonitorPageTriggers:
             return
 
         seq_no = self._active_blueprint_info().get("seq_no")
+        # 정제 스크립트 파일이 있을 때만 "커스텀 정제 규칙 적용" 행을 보여 준다
+        _set_custom_rule_row_visible(self._rule_checkboxes, bool(seq_no) and custom_rule_exists(seq_no))
         if not seq_no:
             return
 
@@ -263,6 +278,9 @@ class MonitorPageTriggers:
         fill_value_override: rules_override와 함께 전달되는 null 치환값(⑥fill_null).
             None이면(rules_override 경로에서) 빈 값을 사용합니다. rules_override가
             None일 때는(수동 실행) 무시되고 화면 입력값(fill_null_input)이 사용됩니다.
+
+        Returns:
+            로그 플래그 — "ok"(계획대로 정제), "warn"(일부 미적용·0행·데이터 없음), "err"(정제 실패).
         """
         lm = _get_log_manager(self)
 
@@ -273,7 +291,7 @@ class MonitorPageTriggers:
                     lm.append_log("warn", "무인 실행 — 수집 데이터 없음, 정제 건너뜀")
             else:
                 QMessageBox.warning(self, "정제 불가", "수집된 데이터가 없습니다.\n수집을 먼저 실행해 주세요.")
-            return
+            return "warn"
 
         if rules_override is not None:
             active_rules  = dict(rules_override)
@@ -299,16 +317,11 @@ class MonitorPageTriggers:
         seq_no         = self._current_task.get("seq_no")
         needs_cleaning = self._current_task.get("needs_cleaning", False)
         custom_rule_fn = None
+        custom_rule_missing = False
 
         if needs_cleaning and seq_no:
-            try:
-                custom_rule_fn = load_custom_rule(seq_no)
-            except Exception as e:
-                custom_rule_fn = None
-                logger.error("[monitor] 사용자 정의 정제 규칙 로드 실패 (seq_no=%s): %s", seq_no, e)
-
-            if custom_rule_fn is None and lm:
-                lm.append_log("warn", "이 수집 대상의 전용 정제 규칙 없음 — 기본 규칙만 적용")
+            custom_rule_fn, custom_rule_missing = self._prepare_custom_rule(
+                seq_no, bool(active_rules.get("custom_rule")), lm)
 
         refiner = DataRefiner(
             rules        = active_rules,
@@ -320,12 +333,11 @@ class MonitorPageTriggers:
             refined, stats = refiner.run(self._collected_data)
         except (TypeError, ValueError) as e:
             logger.error("[monitor] 정제 실행 실패: %s", e)
-            if skip_ui_update:
-                if lm:
-                    lm.append_log("err", "정제 불가 데이터 존재 — 정제 미완료 (원본 데이터 유지)")
-            else:
+            if lm:
+                lm.append_log("err", "정제 불가 데이터 존재 — 정제 미완료 (원본 데이터 유지)")
+            if not skip_ui_update:
                 QMessageBox.critical(self, "정제 오류", f"정제 중 오류가 발생했습니다.\n\n{e}")
-            return
+            return "err"
 
         self._refined_data = refined
 
@@ -333,12 +345,13 @@ class MonitorPageTriggers:
         if stats.custom_rule_applied:
             custom_rule_note = ", 사용자 정의 규칙 적용됨"
         elif stats.custom_rule_error:
-            custom_rule_note = ", 사용자 정의 규칙 실행 실패"
+            custom_rule_missing = True
             logger.error("[monitor] 사용자 정의 정제 규칙 실행 실패 (seq_no=%s): %s", seq_no, stats.custom_rule_error)
             if lm:
                 lm.append_log(
                     "err",
-                    "이 수집 대상의 전용 정제 규칙 실행 오류 — 해당 규칙 제외 후 나머지 정제만 적용"
+                    f"이 수집 대상의 전용 정제 규칙 실행 오류({stats.custom_rule_error}) — "
+                    "해당 규칙 제외 후 나머지 정제만 적용"
                 )
 
         if not skip_ui_update:
@@ -348,18 +361,45 @@ class MonitorPageTriggers:
 
             self.tab_widget.setCurrentIndex(2)
 
+        if custom_rule_missing:
+            level, headline = "warn", "정제 부분 완료 (사용자 정의 규칙 미적용)"
+        elif not refined:
+            level, headline = "warn", "정제 결과 0행"
+        else:
+            level, headline = "ok", "정제 완료"
         if lm:
             lm.append_log(
-                "info",
-                f"정제 완료 — Raw {stats.raw_count}행 → 정제 후 {stats.refined_count}행 "
+                level,
+                f"{headline} — Raw {stats.raw_count}행 → 정제 후 {stats.refined_count}행 "
                 f"(제거 {stats.removed}행, 치환 {stats.filled}건, 정제율 {stats.refine_rate}"
                 f"{custom_rule_note})"
             )
+        return level
+
+    def _prepare_custom_rule(self, seq_no, enabled: bool, lm) -> tuple:
+        """전용 정제 규칙을 불러온다.
+
+        Returns:
+            (규칙 함수 또는 None, 적용했어야 하는데 못 했으면 True). 파일이 있는데 사용자가
+            규칙을 꺼 둔 경우는 의도한 선택이므로 (None, False)다.
+        """
+        if not enabled and custom_rule_exists(seq_no):
+            return None, False
+        try:
+            rule = load_custom_rule(seq_no)
+        except Exception as e:
+            logger.error("[monitor] 사용자 정의 정제 규칙 로드 실패 (seq_no=%s): %s", seq_no, e)
+            if lm:
+                lm.append_log("err", f"이 수집 대상의 전용 정제 규칙 로드 실패({type(e).__name__}: {e}) — 기본 규칙만 적용")
+            return None, True
+        if rule is None and lm:
+            lm.append_log("warn", "이 수집 대상의 전용 정제 규칙 없음 — 기본 규칙만 적용")
+        return rule, rule is None
 
     def _persist_refine_settings(self):
         """"정제 규칙 설정" 탭의 체크박스/입력값을 블루프린트에 영속화한다 —
         출력 설정(_open_output_settings_dialog)과 동일하게 BlueprintStorage에
-        저장해 다음에 이 수집 대상을 열었을 때 그대로 복원되도록 한다.
+        저장해 실행 중 이 수집 대상에 유지되게 한다(다음 시작 때 초기화).
         custom_rule은 탭 진입마다 needs_cleaning/스크립트 존재 여부로 항상
         재계산되므로(_on_monitor_tab_changed) 저장 대상에서 제외한다."""
         seq_no = self._active_blueprint_info().get("seq_no")
@@ -416,7 +456,7 @@ class MonitorPageTriggers:
         vl.addWidget(parts.make_label("추출 결과에서 제외할 필드를 선택하세요.", TEXT_MUTED, 11))
         vl.addSpacing(10)
 
-        field_names = self._get_result_columns()
+        field_names = self._result_columns()
         field_buttons: dict[str, TagButton] = {}
 
         container = QWidget()
@@ -461,7 +501,7 @@ class MonitorPageTriggers:
 
     def _populate_refined_table(self, data: list):
         """정제 결과 탭 테이블에 데이터 채우기"""
-        columns = self._get_result_columns()
+        columns = self._result_columns(data)
         if self._refine_rules.get("drop_columns") and self._drop_column_names:
             columns = [c for c in columns if c not in self._drop_column_names]
         self.refined_table.setRowCount(0)
@@ -499,7 +539,7 @@ class MonitorPageTriggers:
         deleted_set      = set(stats.deleted_indices) if stats else set()
         modified_rows_set = set(stats.modified_rows)  if stats else set()
 
-        columns = self._get_result_columns()
+        columns = self._result_columns(raw_data)
         ref_columns = (
             [c for c in columns if c not in self._drop_column_names]
             if self._refine_rules.get("drop_columns") and self._drop_column_names
@@ -671,10 +711,10 @@ class MonitorPageTriggers:
         table_a.itemSelectionChanged.connect(lambda: self._sync_cmp_row_selection(table_a, table_b))
         table_b.itemSelectionChanged.connect(lambda: self._sync_cmp_row_selection(table_b, table_a))
 
-    def _render_detail(self, table, label, row, columns):
+    def _render_detail(self, table, label, row):
         """행 상세 정보를 컬럼별로 렌더링해 label에 표시한다 (_show_detail/_show_refined_detail 공용)."""
         detail_parts = []
-        for col_idx, col_name in enumerate(columns):
+        for col_idx, col_name in enumerate(_header_columns(table)):
             cell = table.item(row, col_idx + 1)
             val = cell.text() if cell else "—"
             detail_parts.append(
@@ -686,10 +726,7 @@ class MonitorPageTriggers:
 
     def _show_refined_detail(self, item):
         """정제 결과 탭 행 클릭 — 상세 표시"""
-        columns = self._get_result_columns()
-        if self._refine_rules.get("drop_columns") and self._drop_column_names:
-            columns = [c for c in columns if c not in self._drop_column_names]
-        self._render_detail(self.refined_table, self.refined_detail_lbl, item.row(), columns)
+        self._render_detail(self.refined_table, self.refined_detail_lbl, item.row())
 
     def _on_current_item_changed(self, current, previous):
         if current is not None:
@@ -701,8 +738,7 @@ class MonitorPageTriggers:
             self._show_refined_detail(current)
 
     def _show_detail(self, item):
-        columns = self._get_result_columns()
-        self._render_detail(self.result_table, self.detail_lbl, item.row(), columns)
+        self._render_detail(self.result_table, self.detail_lbl, item.row())
 
     def _open_output_settings_dialog(self, *, collect: dict = None, auth_page=None):
         """출력 대상 / 상세 설정(인라인) / AUTO SAVE Dialog.
@@ -750,13 +786,16 @@ class MonitorPageTriggers:
 
         collect_widgets = None
         if collect is not None:
-            collect_title = parts.make_label("수집 설정", TEXT_MUTED, 10)
+            collect_title = parts.make_label("수집 설정", TEXT_MUTED, 12)
             collect_title.setStyleSheet(collect_title.styleSheet() + " letter-spacing:1px;")
             vl.addWidget(collect_title)
             vl.addSpacing(10)
 
-            collect_content, collect_widgets = _build_collect_settings_fields(collect, single_row=True)
-            if get_spider_mode(self._active_blueprint_info()) == "html_render":
+            is_render = get_spider_mode(self._active_blueprint_info()) == "html_render"
+            collect_content, collect_widgets = _build_collect_settings_fields(
+                collect, single_row=True, with_show_browser=is_render,
+            )
+            if is_render:
                 apply_render_safety_limits(
                     collect_widgets["thread_spin"], collect_widgets["delay_spin"],
                     customized_settings.get_render_safety_limits(),
@@ -764,6 +803,20 @@ class MonitorPageTriggers:
             # "수집 설정" 위젯 자체는 여백 0(단일 대시보드의 parts.card_widget() 카드
             # 안에 들어갈 때를 기준으로 설계됨) — 박스가 14px 안쪽 여백을 대신 공급한다.
             vl.addWidget(_boxed(collect_content))
+            vl.addSpacing(14)
+            vl.addWidget(Divider())
+            vl.addSpacing(14)
+
+        keyword_edits = None
+        if collect is not None and self._active_blueprint_info().get("use_keyword"):
+            keyword_title = parts.make_label("키워드 설정", TEXT_MUTED, 12)
+            keyword_title.setStyleSheet(keyword_title.styleSheet() + " letter-spacing:1px;")
+            vl.addWidget(keyword_title)
+            vl.addSpacing(10)
+            # 페이지가 가진 블루프린트는 생성 시점 사본이라 저장소에서 다시 읽는다.
+            keyword_field, keyword_edits = _build_keyword_field(
+                BlueprintStorage().get(self._active_blueprint_info().get("seq_no")) or {})
+            vl.addWidget(_boxed(keyword_field))
             vl.addSpacing(14)
             vl.addWidget(Divider())
             vl.addSpacing(14)
@@ -795,7 +848,7 @@ class MonitorPageTriggers:
         vl.addWidget(Divider())
         vl.addSpacing(14)
 
-        detail_title = parts.make_label("상세 설정", TEXT_MUTED, 10)
+        detail_title = parts.make_label("상세 설정", TEXT_MUTED, 12)
         detail_title.setStyleSheet(detail_title.styleSheet() + " letter-spacing:1px;")
         vl.addWidget(detail_title)
         vl.addSpacing(10)
@@ -829,6 +882,7 @@ class MonitorPageTriggers:
         update_dialog_size = _wire_output_mode_toggle(
             dlg=dlg, stack=stack, file_btn=out_file_btn, db_btn=out_db_btn,
             mode_lbl=out_mode_lbl, fmt_combo=fmt_combo,
+            db_type_combo=_db_type,
             set_mode=lambda m: setattr(self, "_out_mode", m),
             on_fmt_changed=_toggle_csv_fields,
         )
@@ -841,7 +895,7 @@ class MonitorPageTriggers:
             vl.addSpacing(16)
             vl.addWidget(Divider())
             vl.addSpacing(14)
-            auth_title = parts.make_label("인증 관리", TEXT_MUTED, 10)
+            auth_title = parts.make_label("인증 관리", TEXT_MUTED, 12)
             auth_title.setStyleSheet(auth_title.styleSheet() + " letter-spacing:1px;")
             vl.addWidget(auth_title)
             vl.addSpacing(10)
@@ -863,6 +917,12 @@ class MonitorPageTriggers:
 
         def _apply_file():
             try:
+                # output_info를 바꾸기 전에 검사한다.
+                if keyword_edits is not None and _warn_empty_keyword_fields(
+                        dlg, (BlueprintStorage().get(self._active_blueprint_info().get("seq_no")) or {}).get("callback_url"),
+                        keyword_edits):
+                    return
+
                 if self._out_mode == "FILE":
                     file_path      = utility.to_forward_slash(os.path.normpath(path_edit.text()))
                     file_name      = utility.update_empty_value(file_nm.text())
@@ -908,14 +968,18 @@ class MonitorPageTriggers:
                     collect["auto_save_source"] = (
                         "refined" if collect_widgets["auto_src_ref_btn"].isChecked() else "raw"
                     )
+                    if "show_browser_chk" in collect_widgets:
+                        collect["show_browser"] = collect_widgets["show_browser_chk"].isChecked()
 
-                # 재시작 후에도 방금 적용한 값이 그대로 표출되도록 블루프린트에
-                # 영속화한다(단일/다중 레이아웃이 이 다이얼로그를 공유하므로 두 곳
+                # 실행 중 방금 적용한 값이 유지되도록 블루프린트에
+                # 저장한다(단일/다중 레이아웃이 이 다이얼로그를 공유하므로 두 곳
                 # 모두 여기서 함께 저장된다). collect_widgets가 없으면(단일의 "⚙
                 # 추출 설정" 버튼처럼 collect 인자 없이 열린 경우) 추출 설정만 저장한다.
                 settings_patch = {"output_settings": self.output_info}
                 if collect_widgets is not None:
                     settings_patch["collect_settings"] = collect
+                if keyword_edits is not None:
+                    settings_patch["keywords"] = _read_keywords(keyword_edits)
                 BlueprintStorage().update_settings(
                     self._active_blueprint_info().get("seq_no"), **settings_patch
                 )
@@ -964,6 +1028,10 @@ class MonitorPageTriggers:
         notify_empty: False면 데이터가 없을 때도 모달 대신 로그만 남깁니다(EXTRACT
             버튼이 아닌 수집 완료 후 자동 저장 호출 전용 — "추출 불가" 팝업은 사용자가
             EXTRACT 버튼을 직접 눌렀을 때만 떠야 합니다).
+
+        Returns:
+            로그 플래그 — "ok"(저장함), "info"(사용자가 취소), "warn"(저장할 것·곳이 없거나
+            기존 내용을 대체), "err"(저장 실패).
         """
         lm = _get_log_manager(self)
         should_notify = notify_empty and not silent
@@ -981,7 +1049,7 @@ class MonitorPageTriggers:
                         prefix = "무인 실행" if silent else "자동 저장"
                         lm.append_log("warn", f"{prefix} — 정제 결과 없음, 파일/DB 추출 건너뜀")
                 # else: _run_refine()이 이미 "정제 불가" 경고를 띄웠음
-                return
+                return "warn"
         else:
             data = self._collected_data
             if not data:
@@ -990,12 +1058,13 @@ class MonitorPageTriggers:
                 elif lm:
                     prefix = "무인 실행" if silent else "자동 저장"
                     lm.append_log("warn", f"{prefix} — 수집 데이터 없음, 파일/DB 추출 건너뜀")
-                return
-        headers = list(data[0].keys())
+                return "warn"
+        headers = list(dict.fromkeys(k for row in data for k in row))   # 뒤 행에만 있는 열도 저장
 
         extract_cfg = extract_override if extract_override is not None else self.output_info["extract"]
         save_type = _normalize_save_type(extract_cfg.get("schedule_save_type")) if extract_override is not None else None
 
+        level = "ok"
         try:
             if extract_cfg["file"]["enabled"] is True:
                 file_path   = extract_cfg["file"]["file_path"]
@@ -1006,17 +1075,14 @@ class MonitorPageTriggers:
                     delimiter = extract_cfg["file"]["file_delimiter"]
                     encoding = utility.resolve_csv_encoding(extract_cfg["file"].get("file_encoding"))
                     if save_type is None:
-                        final_file_name = _next_available_name(
-                            file_name, "{base} ({count})",
-                            lambda name: os.path.exists(os.path.join(file_path, f"{name}.csv")),
-                        )
-                        with open(os.path.join(file_path, f"{final_file_name}.csv"),
-                                  mode='w', encoding=encoding, newline='') as f:
+                        final_file_name = self._new_file_name(file_path, file_name, "csv")
+                        with utility.atomic_open(os.path.join(file_path, f"{final_file_name}.csv"),
+                                                 encoding=encoding, newline='') as f:
                             writer = csv.DictWriter(f, fieldnames=headers, delimiter=delimiter)
                             writer.writeheader()
                             writer.writerows(data)
                         if lm:
-                            lm.append_log("info", f"CSV 저장 완료 — {len(data)}건을 '{final_file_name}.csv'에 저장")
+                            lm.append_log("ok", f"CSV 저장 완료 — {len(data)}건을 '{final_file_name}.csv'에 저장")
                     else:
                         self._write_csv_unattended(file_path, file_name, delimiter, headers, data, save_type, lm, encoding)
 
@@ -1030,13 +1096,15 @@ class MonitorPageTriggers:
                                 QMessageBox.StandardButton.No
                             )
                             if reply == QMessageBox.StandardButton.No:
-                                return
-                        with open(os.path.join(file_path, f"{file_name}.json"), 'w', encoding='utf-8') as f:
+                                return self._log_save_cancelled(lm)
+                        with utility.atomic_open(os.path.join(file_path, f"{file_name}.json"), encoding='utf-8') as f:
                             json.dump(data, f, ensure_ascii=False, indent=4)
                         if lm:
-                            lm.append_log("info", f"JSON 저장 완료 — {len(data)}건을 '{file_name}.json'에 저장")
+                            lm.append_log("ok", f"JSON 저장 완료 — {len(data)}건을 '{file_name}.json'에 저장")
                     else:
-                        self._write_json_unattended(file_path, file_name, data, save_type, lm)
+                        level = self._write_json_unattended(file_path, file_name, data, save_type, lm)
+                else:
+                    raise ValueError(f"지원하지 않는 파일 형식: {file_format} — CSV 또는 JSON으로 다시 설정해 주세요.")
 
                 # 스케줄(무인) 실행은 저장 폴더를 여는 사람이 없으므로 설정값과
                 # 무관하게 항상 열지 않는다 — 고정값으로 강제. 스케줄 자체 저장
@@ -1044,12 +1112,7 @@ class MonitorPageTriggers:
                 # output_info에만 존재) get()으로 안전하게 조회한다.
                 is_open_save_path = extract_cfg["file"].get("is_open_save_path", False)
                 if file_path and is_open_save_path and open_save_path and not silent:
-                    if sys.platform == 'win32':
-                        os.startfile(file_path)
-                    elif sys.platform == 'darwin':
-                        subprocess.Popen(['open', file_path])
-                    else:
-                        subprocess.Popen(['xdg-open', file_path])
+                    self._open_save_folder(file_path, lm)
 
             elif extract_cfg["db"]["enabled"] is True:
                 db_info = extract_cfg["db"]
@@ -1076,32 +1139,45 @@ class MonitorPageTriggers:
                             elif clicked == btn_append:
                                 save_mode = 'append'
                             else:
-                                return
-                        db_conn.save_db(db_info, data, mode=save_mode)
-                        if lm:
-                            lm.append_log("info", f"DB 저장 완료 — {len(data)}건을 '{db_info['save_data_nm']}' 테이블에 저장")
+                                return self._log_save_cancelled(lm)
+                        self._save_db_unattended(db_info, data, save_mode, lm)
                     else:
                         self._save_db_unattended(db_info, data, save_type, lm)
                 except Exception as e:
                     logger.error("[monitor] DB 저장 실패: %s", e)
+                    level = "err"
+                    if isinstance(e, db_conn.DBConnectionError):
+                        log_text   = "DB 연결 오류 — 저장 중단 (재시도하지 않음, 연결 상태 확인 필요)"
+                        tray_text  = "DB 연결이 끊겨 저장을 중단했습니다. 연결 상태를 확인해주세요."
+                        dialog_text = "DB 연결이 끊겨 저장을 중단했습니다.\n연결 상태를 확인한 뒤 다시 시도해 주세요."
+                    else:
+                        log_text   = "DB 저장 실패 — 접속 정보 또는 테이블 구조 확인 필요"
+                        tray_text  = "DB 접속 정보를 확인해주세요."
+                        dialog_text = "DB 접속 및 로그인 정보가 올바르지 않습니다."
+                    if lm:
+                        lm.append_log("err", log_text)
                     if silent:
-                        if lm:
-                            lm.append_log("err", "DB 저장 실패 — DB 접속 정보 확인 필요")
                         tray = _get_tray_manager(self)
                         if tray:
                             tray.show_message(
-                                "⚠ DB 저장 실패", "DB 접속 정보를 확인해주세요.",
+                                "⚠ DB 저장 실패", tray_text,
                                 icon=QSystemTrayIcon.MessageIcon.Warning,
                             )
                     else:
                         QMessageBox.critical(
                             self, "DB 저장 실패",
-                            f"DB 접속 및 로그인 정보가 올바르지 않습니다.\n\n[시스템 에러 내용]\n{str(e)}")
+                            f"{dialog_text}\n\n[시스템 에러 내용]\n{str(e)}")
+
+            else:
+                level = "warn"
+                if lm:
+                    lm.append_log("warn", "저장 위치 없음 — 파일·DB 저장이 모두 꺼져 있어 저장 안 함")
         except Exception as e:
             logger.error("[monitor] 추출 실패: %s", e)
+            level = "err"
+            if lm:
+                lm.append_log("err", "파일/DB 저장 오류 — 추출 미완료")
             if silent:
-                if lm:
-                    lm.append_log("err", "파일/DB 저장 오류 — 추출 미완료")
                 tray = _get_tray_manager(self)
                 if tray:
                     tray.show_message(
@@ -1110,68 +1186,117 @@ class MonitorPageTriggers:
                     )
             else:
                 QMessageBox.critical(self, "추출 오류", str(e))
+        return level
+
+    @staticmethod
+    def _log_save_cancelled(lm) -> str:
+        if lm:
+            lm.append_log("info", "저장 취소 — 사용자가 저장하지 않음을 선택")
+        return "info"
+
+    @staticmethod
+    def _open_save_folder(file_path, lm) -> None:
+        """저장 폴더를 연다. 실패해도 저장 자체는 끝난 뒤이므로 경고만 남긴다."""
+        try:
+            if sys.platform == 'win32':
+                os.startfile(file_path)
+            elif sys.platform == 'darwin':
+                subprocess.Popen(['open', file_path])
+            else:
+                subprocess.Popen(['xdg-open', file_path])
+        except OSError as e:
+            logger.error("[monitor] 저장 폴더 열기 실패: %s", e)
+            if lm:
+                lm.append_log("warn", "저장 폴더 열기 실패 — 저장은 완료됨")
+
+    @staticmethod
+    def _new_file_name(file_path, file_name, ext) -> str:
+        """이미 있는 파일을 피해 '이름 (n)'을 고른다."""
+        return _next_available_name(
+            file_name, "{base} ({count})",
+            lambda name: os.path.exists(os.path.join(file_path, f"{name}.{ext}")),
+        )
 
     def _write_csv_unattended(self, file_path, file_name, delimiter, headers, data, save_type, lm=None, encoding='utf-8-sig'):
         """무인(스케줄) 실행 전용 — save_type("new"/"overwrite"/"append")에 따라 CSV를 모달 없이 저장합니다."""
         full_path = os.path.join(file_path, f"{file_name}.csv")
-        if save_type == "new":
-            final_file_name = _next_available_name(
-                file_name, "{base} ({count})",
-                lambda name: os.path.exists(os.path.join(file_path, f"{name}.csv")),
-            )
+        if save_type == "append" and os.path.exists(full_path):
+            try:
+                with open(full_path, encoding=encoding, newline='') as f:
+                    text = f.read()
+                existing = next(csv.reader(io.StringIO(text), delimiter=delimiter), None)
+            except (OSError, UnicodeError, csv.Error) as e:
+                logger.error("[monitor] CSV 무인 저장 — 기존 파일 읽기 실패 (%s): %s", file_name, e)
+                existing = []
+            if existing is None or sorted(existing) == sorted(headers):
+                if existing and not text.endswith(("\r", "\n")):
+                    text += "\r\n"   # 마지막 줄에 새 행이 붙지 않게 한다
+                # 기존 내용까지 임시 파일에 다시 써서, 도중에 실패해도 원본이 남게 한다
+                with utility.atomic_open(full_path, encoding=encoding, newline='') as f:
+                    f.write(text if existing else "")
+                    writer = csv.DictWriter(f, fieldnames=existing or headers, delimiter=delimiter)
+                    if existing is None:
+                        writer.writeheader()
+                    writer.writerows(data)
+                if lm:
+                    lm.append_log("ok", f"CSV 저장 완료 — {len(data)}건을 '{file_name}.csv'에 저장")
+                return
+            if lm:
+                lm.append_log("warn", f"'{file_name}.csv' 열 구성이 달라 이어 쓰지 않고 새 파일로 저장")
+        if save_type != "overwrite":
+            final_file_name = self._new_file_name(file_path, file_name, "csv")
             if final_file_name != file_name and lm:
                 lm.append_log("info", f"'{file_name}.csv' 파일 이미 존재 — '{final_file_name}.csv'(으)로 새로 저장")
             full_path = os.path.join(file_path, f"{final_file_name}.csv")
-            mode, write_header = 'w', True
-        elif save_type == "overwrite":
-            mode, write_header = 'w', True
-        else:  # "append"
-            write_header = not os.path.exists(full_path)
-            mode = 'a'
-        with open(full_path, mode=mode, encoding=encoding, newline='') as f:
+        with utility.atomic_open(full_path, encoding=encoding, newline='') as f:
             writer = csv.DictWriter(f, fieldnames=headers, delimiter=delimiter)
-            if write_header:
-                writer.writeheader()
+            writer.writeheader()
             writer.writerows(data)
         if lm:
-            lm.append_log("info", f"CSV 저장 완료 — {len(data)}건을 '{os.path.basename(full_path)}'에 저장")
+            lm.append_log("ok", f"CSV 저장 완료 — {len(data)}건을 '{os.path.basename(full_path)}'에 저장")
 
     def _write_json_unattended(self, file_path, file_name, data, save_type, lm):
-        """무인(스케줄) 실행 전용 — save_type("new"/"overwrite"/"append")에 따라 JSON을 모달 없이 저장합니다."""
+        """무인(스케줄) 실행 전용 — save_type("new"/"overwrite"/"append")에 따라 JSON을 모달 없이 저장하고
+        로그 플래그를 반환합니다 — 이어쓰기를 못 해 새 파일로 저장했으면 "warn", 아니면 "ok"."""
+        level = "ok"
         full_path = os.path.join(file_path, f"{file_name}.json")
-        if save_type == "new" and os.path.exists(full_path):
-            final_file_name = _next_available_name(
-                file_name, "{base} ({count})",
-                lambda name: os.path.exists(os.path.join(file_path, f"{name}.json")),
-            )
-            if lm:
-                lm.append_log("info", f"'{file_name}.json' 파일 이미 존재 — '{final_file_name}.json'(으)로 새로 저장")
-            full_path = os.path.join(file_path, f"{final_file_name}.json")
-            out_data = data
-        elif save_type == "append" and os.path.exists(full_path):
+        out_data = data
+        use_new_name = save_type == "new"
+        if save_type == "append" and os.path.exists(full_path):
             try:
                 with open(full_path, 'r', encoding='utf-8') as f:
                     existing = json.load(f)
-                if isinstance(existing, list):
-                    out_data = existing + data
-                else:
-                    out_data = data
-                    if lm:
-                        lm.append_log("warn", f"'{file_name}.json' 기존 내용 배열 아님 — 새 데이터로 대체")
-            except Exception as e:
-                out_data = data
-                logger.error("[monitor] JSON 무인 저장 — 기존 파일 읽기 실패 (%s): %s", file_name, e)
+                if not isinstance(existing, list):
+                    raise ValueError("기존 내용이 배열이 아님")
+                out_data = existing + data
+            except (OSError, ValueError) as e:
+                level, use_new_name = "warn", True
+                logger.error("[monitor] JSON 무인 저장 — 기존 파일에 이어쓰기 실패 (%s): %s", file_name, e)
                 if lm:
-                    lm.append_log("warn", f"'{file_name}.json' 기존 파일 읽기 실패 — 새로 저장")
-        else:  # "overwrite", 또는 파일이 없는 "new"/"append"
-            out_data = data
-        with open(full_path, 'w', encoding='utf-8') as f:
+                    lm.append_log("warn", f"'{file_name}.json'에 이어 쓸 수 없어 새 파일로 저장 — 기존 파일 유지")
+        if use_new_name:
+            final_file_name = self._new_file_name(file_path, file_name, "json")
+            if final_file_name != file_name and lm:
+                lm.append_log("info", f"'{file_name}.json' 파일 이미 존재 — '{final_file_name}.json'(으)로 새로 저장")
+            full_path = os.path.join(file_path, f"{final_file_name}.json")
+        with utility.atomic_open(full_path, encoding='utf-8') as f:
             json.dump(out_data, f, ensure_ascii=False, indent=4)
         if lm:
-            lm.append_log("info", f"JSON 저장 완료 — {len(data)}건을 '{os.path.basename(full_path)}'에 저장")
+            lm.append_log(level, f"JSON 저장 완료 — {len(data)}건을 '{os.path.basename(full_path)}'에 저장")
+        return level
 
     def _save_db_unattended(self, db_info, data, save_type, lm):
-        """무인(스케줄) 실행 전용 — save_type("new"/"overwrite"/"append")에 따라 DB에 모달 없이 저장합니다."""
+        """save_type("new"/"overwrite"/"append")에 따라 DB에 모달 없이 저장합니다(수동 저장도 확인창 뒤에 사용)."""
+        if save_type == "append":
+            missing = db_conn.find_missing_columns(db_info, data)
+            if missing:
+                save_type = "new"   # CSV 이어 쓰기와 같은 규칙 — 열이 다르면 새로 만든다
+                if lm:
+                    lm.append_log(
+                        "warn",
+                        f"DB 테이블 '{db_info['save_data_nm']}'에 없는 열({', '.join(missing)})이 있어 "
+                        "이어 쓰지 않고 새 테이블로 저장")
+
         if save_type == "overwrite":
             db_conn.save_db(db_info, data, mode='overwrite')
             table_name = db_info["save_data_nm"]
@@ -1192,4 +1317,4 @@ class MonitorPageTriggers:
             table_name = final_name
 
         if lm:
-            lm.append_log("info", f"DB 저장 완료 — {len(data)}건을 '{table_name}' 테이블에 저장")
+            lm.append_log("ok", f"DB 저장 완료 — {len(data)}건을 '{table_name}' 테이블에 저장")

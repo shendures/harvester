@@ -11,7 +11,7 @@ from PyQt6.QtWidgets import (
 )
 from PyQt6.QtCore import Qt, QTimer
 
-from harvest.core import db_conn
+from harvest.core import db_conn, utility
 from harvest.core.conf import DataStore
 from harvest.gui.style import THEME, Parts, Divider, TagButton, BoundNoticeSpinBox, BoundNoticeDoubleSpinBox
 from harvest.core.preprocess import DEFAULT_RULES, custom_rule_exists
@@ -37,9 +37,9 @@ RED           = theme.RED
 BLUE          = theme.BLUE
 PURPLE        = theme.PURPLE
 
-# 로그 레벨("err"/"warn"/"info")별 색상 — 하단 상태바(MainWindowTriggers)와
+# 로그 레벨("ok"/"err"/"warn"/"info")별 색상 — 하단 상태바(MainWindowTriggers)와
 # 전체 로그 뷰어(LogViewerDialog)가 동일하게 사용
-LOG_LEVEL_COLORS = {"err": RED, "warn": AMBER, "info": ACCENT_LIGHT}
+LOG_LEVEL_COLORS = {"ok": GREEN, "err": RED, "warn": AMBER, "info": ACCENT_LIGHT}
 
 # HTTP 상태코드별 색상 — 대시보드 실시간 테이블(DashboardPageTriggers.add_row)과
 # 통계 분석 "상태 코드 분포" 차트(StatisticsPageTriggers.reload)가 동일하게 사용.
@@ -124,7 +124,8 @@ def _apply_task_settings(task: dict, *, collect: dict, session_page, monitor_pag
     추출 설정/로그인 정보 오버라이드)을 채워 넣는다.
     `GlobalToolbarTriggers._actual_start()`가 self.task를 채울 때 사용하는
     로직 — 모듈 함수로 분리해 두어 향후 다른 호출부에서도 재사용 가능하다.
-    collect: delay/threads/timeout/retry/auto_save/auto_save_source 키를 가진 dict —
+    collect: delay/threads/timeout/retry/auto_save/auto_save_source 키를 가진 dict
+    (show_browser는 렌더링 대상에만 있고, 없으면 창 표시) —
     단일은 대시보드 위젯에서, 다중은 BlueprintPageBundle.collect_settings에서 값을
     읽어 호출부가 직접 구성한다("수집 & 저장 설정" 카드가 다중 대시보드에는 없으므로).
     """
@@ -146,6 +147,7 @@ def _apply_task_settings(task: dict, *, collect: dict, session_page, monitor_pag
     task["threads"]    = collect["threads"]
     task["timeout"]    = collect["timeout"]
     task["retry"]      = collect["retry"]
+    task["show_browser"] = collect.get("show_browser", True)
     task["user_agent"] = session_page.ua_check.isChecked()
     task["cookie"]     = session_page.cookie_check.isChecked()
     task["proxy"] = {
@@ -288,10 +290,17 @@ def _show_db_conn_fail_dialog(parent, reason: str) -> None:
     )
 
 
+def _set_custom_rule_row_visible(checkboxes, visible: bool) -> None:
+    """"커스텀 정제 규칙 적용" 행(체크박스의 부모 위젯)을 보이거나 숨긴다."""
+    cb = checkboxes.get("custom_rule")
+    if cb is not None and cb.parentWidget() is not None:
+        cb.parentWidget().setVisible(visible)
+
+
 def _sync_custom_rule_checkbox(seq_no, checkboxes) -> bool:
-    """"커스텀 정제 규칙 적용" 체크박스를 refine/{seq_no}.py 존재 여부로
-    맞춘다 — 파일이 없으면 checkboxes["custom_rule"]을 무조건 끄고, 있으면
-    현재 체크 상태를 그대로 둔다(사용자가 남긴 선택 존중). 정제 페이지
+    """"커스텀 정제 규칙 적용" 항목을 refine/{seq_no}.py 존재 여부로
+    맞춘다 — 파일이 없으면 행을 숨기고 checkboxes["custom_rule"]을 무조건 끄며,
+    있으면 행을 보이고 현재 체크 상태를 그대로 둔다(사용자가 남긴 선택 존중). 정제 페이지
     (탭 재진입마다, 수집 완료 시)와 스케줄 등록 다이얼로그("대상 블루프린트"
     변경 시)가 동일한 규칙을 공유한다.
 
@@ -299,6 +308,7 @@ def _sync_custom_rule_checkbox(seq_no, checkboxes) -> bool:
         bool: 파일이 없어서(=missing) 체크를 껐으면 True, 아니면 False.
     """
     missing = bool(seq_no) and not custom_rule_exists(seq_no)
+    _set_custom_rule_row_visible(checkboxes, bool(seq_no) and not missing)
     if missing:
         cb = checkboxes.get("custom_rule")
         if cb is not None:
@@ -421,7 +431,100 @@ def _log(widget, level: str, message: str) -> None:
         lm.append_log(level, message)
 
 
-def _build_collect_settings_fields(defaults: dict, *, single_row: bool = False) -> tuple:
+# 툴바의 선택자 없는 border-bottom이 포커스 테두리 하단을 덮지 않게 한다.
+_FOCUS_BORDER_QSS = f"QLineEdit:focus {{ border: 1px solid {ACCENT}; }}"
+
+
+def _build_keyword_field(blueprint: dict) -> tuple:
+    """"키워드 설정" 입력 위젯을 만들어 (위젯, {자리 번호: QLineEdit})를 반환한다. 단일의
+    "키워드 설정" 다이얼로그와 다중의 "⚙" 다이얼로그가 함께 쓴다."""
+    box = QWidget()
+    layout = QVBoxLayout(box)
+    layout.setContentsMargins(0, 0, 0, 0)
+    layout.setSpacing(8)
+    slots = utility.keyword_slots(blueprint.get("callback_url"))
+    edits = {}
+    for number in slots:
+        name = _keyword_name(blueprint.get("callback_url"), number)
+        layout.addWidget(parts.make_label(name, TEXT_SECONDARY, 12))
+        edits[number] = _build_keyword_edit(blueprint, number)
+        layout.addWidget(edits[number])
+    if not slots:
+        notice = parts.make_label(
+            "수집 URL에 ${input1} 자리가 없어 키워드가 적용되지 않습니다.", AMBER, 11)
+        notice.setWordWrap(True)
+        layout.addWidget(notice)
+    return box, edits
+
+
+def _keyword_name(url: str, number: str) -> str:
+    """자리의 표시 이름 — URL에 적은 설명, 없으면 "키워드"(여럿이면 번호를 붙인다)."""
+    default = f"키워드 {number}" if len(utility.keyword_slots(url)) > 1 else "키워드"
+    return utility.keyword_labels(url).get(number, default)
+
+
+def _build_keyword_edit(blueprint: dict, number: str) -> QLineEdit:
+    """자리 번호 하나의 저장값을 채운 입력칸을 만든다."""
+    saved = blueprint.get("keywords")
+    words = saved.get(number) if isinstance(saved, dict) else None
+    edit = QLineEdit(", ".join(words or []))
+    url = blueprint.get("callback_url")
+    label = utility.keyword_labels(url).get(number)
+    edit.setPlaceholderText(f"{label} 키워드를 입력하세요" if label else "키워드를 입력하세요")
+    name = _keyword_name(url, number)
+    edit.setAccessibleName(name)
+    edit.setToolTip(name)
+    edit.setStyleSheet(_FOCUS_BORDER_QSS)
+    return edit
+
+
+def _read_keywords(edits: dict) -> dict:
+    """{자리 번호: QLineEdit}를 저장 형식 {자리 번호: 키워드 목록}으로 바꾼다(쉼표 구분, 빈 항목 제외)."""
+    return {number: [word.strip() for word in edit.text().split(",") if word.strip()]
+            for number, edit in edits.items()}
+
+
+_KEYWORD_WARNING_TITLE = "키워드 설정 확인"
+
+
+def _missing_keyword_message(url: str, keywords) -> str | None:
+    """URL의 키워드 자리 중 값이 빈 칸을 알리는 문구를 만든다. 모두 채워졌으면 None."""
+    slots = utility.keyword_slots(url)
+    saved = keywords if isinstance(keywords, dict) else {}
+    missing = [_keyword_name(url, number)
+               for number in slots if not any(saved.get(number) or [])]
+    return f"다음 항목을 입력해 주세요: {', '.join(missing)}" if missing else None
+
+
+def _warn_empty_keyword_fields(parent, url: str, edits: dict) -> bool:
+    """키워드 창의 "적용"용 — 빈 칸이 있으면 경고를 띄우고 True를 반환한다."""
+    message = _missing_keyword_message(url, _read_keywords(edits))
+    if message:
+        _show_message_dialog(parent, _KEYWORD_WARNING_TITLE, message)
+    return message is not None
+
+
+def _warn_missing_keyword(parent, blueprints: list) -> bool:
+    """수집 시작 전 검사 — 키워드가 비었거나 자리 표기가 잘못된 대상이 있으면
+    첫 대상의 경고를 띄우고 True를 반환한다."""
+    for blueprint in blueprints:
+        url = blueprint.get("callback_url") or ""
+        message = _missing_keyword_message(url, blueprint.get("keywords"))
+        if message is None:
+            try:
+                utility.apply_keywords(url, blueprint)
+                continue
+            except ValueError as error:
+                message = str(error)
+        if len(blueprints) > 1:
+            message = f"[{blueprint.get('title')}] {message}"
+        _show_message_dialog(parent, _KEYWORD_WARNING_TITLE, message)
+        return True
+    return False
+
+
+def _build_collect_settings_fields(defaults: dict, *, single_row: bool = False,
+                                    with_show_browser: bool = False) -> tuple:
     """"수집 설정" 위젯(Delay/Threads/Timeout/Retry/Auto Save)을 만들어 (카드 위젯,
     위젯 딕셔너리)를 반환한다. defaults: delay/threads/timeout/retry/auto_save/
     auto_save_source 키를 가진 dict — 값만 채울 뿐 자체 기본값 로직은 갖지 않는다
@@ -434,7 +537,9 @@ def _build_collect_settings_fields(defaults: dict, *, single_row: bool = False) 
     single_row: Delay/Threads/Timeout/Retry를 한 줄에 배치할지(True) 기존처럼
     두 줄(Delay+Threads / Timeout+Retry)로 배치할지(False, 기본값). 단일 대시보드
     카드는 폭이 320px로 고정돼 있어 한 줄에 4개 필드가 들어가지 않으므로 기본값을
-    유지하고, 폭이 넉넉한 다중 "⚙ 수집 설정" 다이얼로그만 True로 호출한다."""
+    유지하고, 폭이 넉넉한 다중 "⚙ 수집 설정" 다이얼로그만 True로 호출한다.
+    with_show_browser: Chrome 드라이버를 쓰는 대상에만 "브라우저 창 표시" 체크박스
+    (widgets["show_browser_chk"])를 추가한다."""
     card = QWidget()
     c1 = QVBoxLayout(card)
     c1.setContentsMargins(0, 0, 0, 0)
@@ -523,6 +628,11 @@ def _build_collect_settings_fields(defaults: dict, *, single_row: bool = False) 
         "auto_save_chk": auto_save_chk,
         "auto_src_ref_btn": auto_src_ref_btn,
     }
+    if with_show_browser:
+        show_browser_chk = QCheckBox("브라우저 창 표시")
+        show_browser_chk.setChecked(defaults.get("show_browser", True))
+        c1.addWidget(show_browser_chk, alignment=Qt.AlignmentFlag.AlignLeft)
+        widgets["show_browser_chk"] = show_browser_chk
     return card, widgets
 
 
@@ -548,18 +658,27 @@ def _build_db_settings_fields(grid: QGridLayout, db_info: dict) -> dict:
     }
     widgets["password"].setEchoMode(QLineEdit.EchoMode.Password)
 
+    labels = {}
     for row_i, (label, widget) in enumerate([
         ("DB Type", widgets["db_type"]), ("HOST", widgets["host"]), ("PORT", widgets["port"]),
         ("DB Name", widgets["name"]), ("SCHEMA", widgets["schema"]),
         ("USER", widgets["user"]), ("PASSWORD", widgets["password"]), ("DATA Name", widgets["save_data_nm"]),
     ]):
-        grid.addWidget(_lbl(label), row_i, 0)
+        labels[label] = _lbl(label)
+        grid.addWidget(labels[label], row_i, 0)
         grid.addWidget(widget, row_i, 1)
+
+    def _show_type_fields(t):
+        # MySQL의 schema는 database와 같고 MongoDB에는 없다
+        for w in (labels["SCHEMA"], widgets["schema"]):
+            w.setVisible(t == "PostgreSQL")
 
     def _on_db_type_changed(t):
         widgets["port"].setText(DB_PORTS.get(t, ""))
         widgets["port"].setCursorPosition(0)
+        _show_type_fields(t)
     db_type.currentTextChanged.connect(_on_db_type_changed)
+    _show_type_fields(db_type.currentText())
 
     return widgets
 
@@ -611,7 +730,7 @@ def _build_output_file_page(defaults: dict, dlg) -> tuple:
     opt_lay.setSpacing(10)
     opt_lay.addWidget(parts.make_label("형식", TEXT_SECONDARY, 12))
     fmt_combo = QComboBox()
-    fmt_combo.addItems(["CSV", "JSON", "Excel"])
+    fmt_combo.addItems(["CSV", "JSON"])
     fmt_combo.setCurrentText(defaults.get("file_format") or "")
     opt_lay.addWidget(fmt_combo)
     opt_lay.addSpacing(10)
@@ -692,7 +811,7 @@ def _resize_dialog_to_fit(dlg) -> None:
 
 
 def _wire_output_mode_toggle(*, dlg, stack, file_btn, db_btn, mode_lbl,
-                              fmt_combo, set_mode, on_fmt_changed=None):
+                              fmt_combo, db_type_combo, set_mode, on_fmt_changed=None):
     """FILE/DB 출력설정 QStackedWidget의 토글 버튼 전환 + 포맷 콤보 변경 시
     다이얼로그 리사이즈 배선을 공용화한다(출력 설정 / 스케줄 등록·수정
     다이얼로그에 통째로 복제돼 있던 토글+스택+리사이즈 glue를 통합).
@@ -727,6 +846,7 @@ def _wire_output_mode_toggle(*, dlg, stack, file_btn, db_btn, mode_lbl,
     file_btn.clicked.connect(lambda: _select_mode(True))
     db_btn.clicked.connect(lambda: _select_mode(False))
     fmt_combo.currentTextChanged.connect(_on_fmt_changed)
+    db_type_combo.currentTextChanged.connect(lambda _: _resize())
     _on_fmt_changed(fmt_combo.currentText())
     return _resize
 
@@ -781,3 +901,4 @@ def _wire_db_test_button(test_btn, test_result_lbl, widgets: dict, parent_dialog
             test_btn.setEnabled(True)
 
     test_btn.clicked.connect(_test_conn)
+    widgets["db_type"].currentTextChanged.connect(lambda _: test_result_lbl.clear())

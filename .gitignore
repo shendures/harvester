@@ -127,6 +127,9 @@ celerybeat.pid
 .env
 .venv
 env/
+# 위 env/ 규칙은 가상환경용 — 접속 설정 모듈은 추적하고 접속 정보만 뺀다
+!/harvest/config/env/
+/harvest/config/env/database.ini
 venv/
 ENV/
 env.bak/
@@ -177,6 +180,8 @@ pyrightconfig.json
 
 # etc
 request_info.json
+request_info.json.corrupt
+request_info.json.*.tmp
 schedules.json
 stats_history.json
 stats_history.json.*
@@ -235,3 +240,7 @@ _build_staging/
 AGENTS.md
 CLAUDE.md
 scripts/model-tuner.sh
+
+# 외부 판매용 문서·이미지 (로컬 전용)
+docs/KMONG_SERVICE.md
+output/

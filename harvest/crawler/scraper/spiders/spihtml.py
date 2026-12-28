@@ -20,7 +20,7 @@ class HtmlExtractorSpider(BaseExtractorSpider):
 
             loader = engine.set_item_loader(response, self.request_info, result)
 
-            yield loader.load_item()
+            yield from self.emit_page(response, result, loader.load_item())
 
         except IndexError as e:
             self.logger.error('IndexError : %s at %s', e, response.url)

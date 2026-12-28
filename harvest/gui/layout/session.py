@@ -11,7 +11,7 @@ from harvest.gui.trigger import SessionSettingsPageTriggers
 from harvest.gui.style import NoFocusDelegate
 from .common import (
     theme, parts, build_scroll_body, make_header_table,
-    TEXT_SECONDARY, TEXT_PRIMARY, ACCENT, ACCENT_HOVER, BLUE, PURPLE, AMBER,
+    TEXT_SECONDARY, TEXT_PRIMARY, ACCENT, ACCENT_HOVER, BLUE,
 )
 
 
@@ -55,12 +55,6 @@ class SessionSettingsPage(QWidget, SessionSettingsPageTriggers):
         self._allow_ip_cnts.setRange(1, 15)
         self._allow_ip_cnts.setValue(10)
         row1.addWidget(self._allow_ip_cnts)
-        row1.addSpacing(16)
-        row1.addWidget(parts.make_label("최대 재시도 횟수", TEXT_SECONDARY, 12))
-        self._retry_spin = QSpinBox()
-        self._retry_spin.setRange(1, 20)
-        self._retry_spin.setValue(3)
-        row1.addWidget(self._retry_spin)
         row1.addStretch()
         gl2.addLayout(row1)
         bl.addWidget(self.gw2)
@@ -131,9 +125,11 @@ class SessionSettingsPage(QWidget, SessionSettingsPageTriggers):
         no_item.setForeground(QColor(TEXT_SECONDARY))
         no_item.setTextAlignment(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignHCenter)
         no_item.setFlags(no_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+        # 정렬하면 표의 행 번호와 _proxy_rows 순서가 어긋난다 — 행 데이터는 이 값으로 찾는다
+        no_item.setData(Qt.ItemDataRole.UserRole, id(data))
         t.setItem(r, 0, no_item)
 
-        color_map = {"HTTP": BLUE, "HTTPS": BLUE, "SOCKS5": PURPLE, "SOCKS4": AMBER}
+        color_map = {"HTTP": BLUE, "HTTPS": BLUE}
         proto_item = QTableWidgetItem(data["protocol"])
         proto_item.setForeground(QColor(color_map.get(data["protocol"], TEXT_SECONDARY)))
         proto_item.setTextAlignment(align)

@@ -102,7 +102,7 @@ class AuthManagerPageTriggers:
         if state == Qt.CheckState.Checked.value:
             self._cert_lbl.setText("● TLS 검증 활성화")
             self._cert_lbl.setStyleSheet(f"color:{GREEN}; font-size:12px;")
-            self._log_auth("info", "TLS 인증서 검증 활성화됨")
+            self._log_auth("ok", "TLS 인증서 검증 활성화됨")
         else:
             self._cert_lbl.setText("● TLS 검증 비활성화")
             self._cert_lbl.setStyleSheet(f"color:{AMBER}; font-size:12px;")

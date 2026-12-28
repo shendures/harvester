@@ -9,6 +9,7 @@ from harvest.core import conf
 from http import HTTPStatus
 
 from harvest.crawler.scraper.items import DonasItem, DonasItemLoader
+from harvest.crawler.scraper.exceptions import RequeuedRequest
 from scrapy.selector import Selector
 
 from selenium import webdriver
@@ -28,6 +29,16 @@ logger = logging.getLogger(__name__)
 # 개별 WebDriver 명령(페이지 로드 포함)의 최대 대기 시간 — 기본값은 사실상 무제한이라
 # 사이트 응답이 느리거나 멈추면 perform_login()/parse()가 영영 리턴하지 않게 됨.
 SELENIUM_COMMAND_TIMEOUT_SECONDS = 30
+
+# 자식 프로세스가 요청을 시작하지 못했음을 부모(worker.py)에 알리는 줄의 머리말
+NOT_STARTED_PREFIX = "EXECUTOR_STATUS: NOT_STARTED"
+
+
+def report_not_started(reason: str) -> None:
+    """요청을 시작하지 못한 이유를 부모 프로세스에 보고한다."""
+    print(f"{NOT_STARTED_PREFIX} {reason}")
+
+
 
 def get_login_failure_phrases():
     """로그인 실패 시 사이트에서 흔히 쓰는 문구(사이트 무관 공통 판별용, 소문자 비교)"""
@@ -125,6 +136,10 @@ def handle_request_failure(failure):
     errback — worker.py가 다른 응답과 동일하게 집계하도록 RESULT_INFO를 직접 보고한다.
     실제 Response가 없어 get_response_status()/DonasItemLoader(selector 필요)를 쓸 수
     없으므로 Request/Failure에서 복원 가능한 필드만으로 최소 resp_info를 직접 구성한다."""
+    # 다시 예약된 요청은 결과가 나중에 온다 — 여기서 보고하면 워커가 그 응답을 중복으로 버린다
+    if failure.check(RequeuedRequest):
+        return
+
     request = failure.request
     reason = failure.getErrorMessage() or type(failure.value).__name__
     logger.warning("[handle_request_failure] 요청 실패: %s | %s", request.url, reason)
@@ -196,7 +211,7 @@ def set_chrome_webdriver(headless=False):
     options = webdriver.ChromeOptions()
 
     if headless:
-        options.add_argument('headless')
+        options.add_argument('--headless')
     options.add_argument('window-size=1920x1080')
     options.add_argument("disable-gpu")
 
@@ -273,20 +288,24 @@ def perform_login(driver, login_info: dict, seq_no: str) -> bool:
     login_fn = conf.CustomModuleStorage().load_login(seq_no)
     if login_fn is None:
         logger.error("[perform_login] login/%s.py에 login()이 정의되어 있지 않습니다.", seq_no)
-        print("EXECUTOR_LOG:err:로그인 실패 — 수집 시작 불가 (원인: login 함수 미정의)")
+        report_not_started("로그인 실패 (원인: login 함수 미정의)")
         return False
 
     pre_login_url = driver.current_url
     pre_login_cookie_names = {c["name"] for c in driver.get_cookies()}
     try:
         login_fn(driver, login_info)
-        return check_login_success(driver, login_info, pre_login_url, pre_login_cookie_names)
+        succeeded = check_login_success(driver, login_info, pre_login_url, pre_login_cookie_names)
     except Exception as e:
         # SELENIUM_COMMAND_TIMEOUT_SECONDS 초과(응답 지연·행) 등으로 로그인
         # 처리 중 예외가 나면, 이후 수집 자체를 시작하지 않도록 실패로 처리.
         logger.error("[perform_login] 로그인 처리 중 오류 발생(seq_no=%s): %s", seq_no, e)
-        print(f"EXECUTOR_LOG:err:로그인 처리 오류 — 수집 시작 불가: {e}")
+        report_not_started(f"로그인 처리 오류: {e}")
         return False
+
+    if not succeeded:
+        report_not_started("로그인 실패 (원인: 로그인 성공을 확인하지 못함)")
+    return succeeded
 
 
 def perform_logout(seq_no: str) -> None:
@@ -356,10 +375,11 @@ def get_result(collect_info, target, _items):
                     result = result + data
 
     elif collect_info["conditions"]["dataFormat"] == "json" or collect_info["conditions"]["dataFormat"] == "xml":
-        if len(_items) != 0:
-            if isinstance(target, dict):
-                target = [target]
+        # 객체 하나도 행 목록으로 맞춘다 — 화면은 list만 수집 데이터로 받는다
+        if isinstance(target, dict):
+            target = [target] if target else []
 
+        if len(_items) != 0:
             result = []
             for row in target:
                 data = { k:utility.get_target(row, v) for k,v in _items.items() }
@@ -387,7 +407,6 @@ def extract_data_from_root(root: Selector, _items: Dict[str, str]) -> List[Dict[
     """
 
     result_map = {}
-    row_count = 0
 
     for column_name, relative_xpath in _items.items():
         extracted_nodes = root.xpath(relative_xpath)
@@ -403,27 +422,15 @@ def extract_data_from_root(root: Selector, _items: Dict[str, str]) -> List[Dict[
                 value = re.sub('<.+?>', ' ', node.xpath(".").get(default='').strip(), 0).strip()
             values.append(value)
 
-        if len(values) != 0:
-            result_map[column_name] = values
-        elif len(values) == 0:
-            result_map[column_name] = [None]
+        result_map[column_name] = values
 
-        if row_count == 0:
-            row_count = len(values)
-        elif len(values) != row_count:
-            print(f"⚠️ 경고: '{column_name}' 컬럼의 데이터 수({len(values)})가 기준 수({row_count})와 일치하지 않습니다. 매핑 오류가 발생할 수 있습니다.")
+    # 값이 하나도 없어도 결측값 행 하나는 남긴다
+    row_count = max([1, *map(len, result_map.values())]) if result_map else 0
 
-    zipped_data = zip(*result_map.values())
-
-    column_names = list(result_map.keys())
-
-    final_list = []
-
-    for row_values in zipped_data:
-        row_dict = dict(zip(column_names, row_values))
-        final_list.append(row_dict)
-
-    return final_list
+    return [
+        {column: values[i] if i < len(values) else None for column, values in result_map.items()}
+        for i in range(row_count)
+    ]
 
 
 def set_item_loader(response, collect_info, data):

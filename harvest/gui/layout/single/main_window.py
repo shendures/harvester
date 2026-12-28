@@ -28,6 +28,7 @@ class MainWindowSingle(MainWindowBase, MainWindowTriggersSingle):
         self.monitor_page = MonitorPageSingle()
         self.schedule_page = SchedulerPage()
         self.schedule_page.schedule_run.connect(self._start_crawl_from_schedule)
+        self.schedule_page.schedule_removed.connect(self._drop_queued_schedule)
         self.stats_page = StatisticsPageSingle()
         self.global_toolbar.running_changed.connect(self.stats_page.set_collecting)
         self.session_page = SessionSettingsPage()

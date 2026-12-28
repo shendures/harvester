@@ -3,8 +3,11 @@
 from PyQt6.QtWidgets import QWidget, QHBoxLayout, QLineEdit, QPushButton
 from PyQt6.QtCore import Qt, pyqtSignal
 
+from harvest.core import utility
+from harvest.core.conf import BlueprintStorage
 from harvest.gui.trigger import GlobalToolbarTriggers
-from ..common import parts, BG_SECONDARY, ACCENT_LIGHT, BORDER
+from harvest.gui.trigger.common import _build_keyword_edit, _FOCUS_BORDER_QSS
+from ..common import parts, BG_SECONDARY, ACCENT_LIGHT, BORDER, TEXT_SECONDARY, TEXT_PRIMARY, BG_HOVER, BORDER_LIGHT
 from .common import request_info
 
 
@@ -47,7 +50,10 @@ class GlobalToolbarSingle(QWidget, GlobalToolbarTriggers):
 
         self.url_input = QLineEdit(url)
         self.url_input.setCursorPosition(0)
+        self.url_input.setStyleSheet(_FOCUS_BORDER_QSS)
         lay.addWidget(self.url_input, 1)
+
+        self._build_inline_keyword(lay)
 
         self._copy_btn = parts.outline_btn("URL 복사")
         self._copy_btn.clicked.connect(self._copy_url)
@@ -55,10 +61,54 @@ class GlobalToolbarSingle(QWidget, GlobalToolbarTriggers):
 
         self._build_run_controls(lay)
 
+    def _build_inline_keyword(self, lay):
+        """키워드 자리가 1개면 URL 옆에 입력칸을 둔다 — 2개 이상은 "키워드 설정" 다이얼로그.
+        GlobalToolbarMulti가 비워 오버라이드한다."""
+        self._keyword_edits = {}
+        if not request_info.get("use_keyword"):
+            return
+        blueprint = BlueprintStorage().read()
+        slots = utility.keyword_slots(blueprint.get("callback_url"))
+        if len(slots) != 1:
+            return
+        edit = _build_keyword_edit(blueprint, slots[0])
+        edit.setFixedWidth(200)
+        edit.editingFinished.connect(self._save_inline_keyword)
+        self._keyword_edits = {slots[0]: edit}
+        # 저장값이 채워지면 placeholder가 가려지므로 설명은 입력칸 안 왼쪽에 항상 보여준다.
+        label = utility.keyword_labels(blueprint.get("callback_url")).get(slots[0])
+        if label:
+            self._add_inline_label(edit, label)
+        lay.addWidget(edit)
+
+    def _add_inline_label(self, edit, label: str) -> None:
+        """설명 라벨을 입력칸 안에 넣어 하나의 필드로 보이게 한다."""
+        # 입력 영역과 구별되게 배경·구분선을 가진 칸으로 만든다
+        text = parts.make_label(label, TEXT_PRIMARY, 12, True)
+        text.setStyleSheet(text.styleSheet() + f"""
+            background:{BG_HOVER}; border-right:1px solid {BORDER_LIGHT};
+            border-top-left-radius:5px; border-bottom-left-radius:5px; padding:0 10px;
+        """)
+        text.setContentsMargins(0, 0, 0, 0)
+        text.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)   # 클릭은 입력칸으로
+        inner = QHBoxLayout(edit)
+        inner.setContentsMargins(1, 1, 0, 1)   # 입력칸 테두리를 가리지 않는다
+        inner.addWidget(text, alignment=Qt.AlignmentFlag.AlignLeft)
+        text.ensurePolished()   # 스타일시트 글꼴을 반영한 폭을 재야 한다
+        width = text.sizeHint().width()
+        edit.setTextMargins(width, 0, 0, 0)
+        edit.setFixedWidth(200 + width)
+        edit.setPlaceholderText("키워드를 입력하세요")
+
     def _build_run_controls(self, lay):
         """시작/중지 버튼 + 추출 설정 버튼 — GlobalToolbarMulti가 오버라이드해
         생략한다(다중 레이아웃은 이 두 기능을 "수집 목록" 테이블의 항목별
         ▶/⚙ 버튼으로 옮겼다)."""
+        if request_info.get("use_keyword") and not self._keyword_edits:
+            self._keyword_btn = parts.outline_btn("키워드 설정")
+            self._keyword_btn.clicked.connect(self._open_keyword_settings)
+            lay.addWidget(self._keyword_btn)
+
         self.run_btn = QPushButton("▶  수집 실행")
         self.run_btn.setFixedWidth(112)
         self.run_btn.setCursor(Qt.CursorShape.PointingHandCursor)

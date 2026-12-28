@@ -4,6 +4,7 @@ import string
 from collections import defaultdict
 from scrapy.exceptions import IgnoreRequest
 from scrapy.exceptions import DontCloseSpider
+from harvest.crawler.scraper.exceptions import RequeuedRequest
 import scrapy
 from scrapy import signals
 from twisted.internet import reactor
@@ -78,7 +79,7 @@ class RateLimitedProxyMiddleware:
         # True(기본값) = 매 요청마다 무작위 프록시, False = 목록 순서대로 순차 사용
         self.rotate = settings.getbool('rotate', True)
         if not self.proxies:
-            print("⚠️ ip_list 설정이 누락되었습니다. 프록시가 적용되지 않습니다.")
+            print("EXECUTOR_LOG:warn:사용 가능한 프록시 없음 — 프록시 없이 진행")
 
         # IP별 요청 시각 기록: {'http://ip:port': [timestamp1, timestamp2, ...]}
         self.proxy_usage = defaultdict(list)
@@ -148,7 +149,7 @@ class RateLimitedProxyMiddleware:
             self._rate_limit_warned = True
             print("EXECUTOR_LOG:warn:모든 프록시 요청 한도 도달 — 응답 지연")
         self.rescheduler.schedule(request, wait_time)
-        raise IgnoreRequest(f"All proxies rate limited. Re-queued in {wait_time:.2f}s.")
+        raise RequeuedRequest(f"All proxies rate limited. Re-queued in {wait_time:.2f}s.")
 
 
 class DelaySchedulerMiddleware:

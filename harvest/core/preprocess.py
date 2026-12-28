@@ -51,10 +51,13 @@ load_custom_rule() 함수
 """
 
 from __future__ import annotations
+import logging
 from dataclasses import dataclass, field
 from typing import Callable
 
 from harvest.core import conf
+
+logger = logging.getLogger(__name__)
 
 
 # ── 정제 통계 컨테이너 ────────────────────────────────────────────────
@@ -92,6 +95,12 @@ DEFAULT_RULES: dict[str, bool] = {
 }
 
 _NULL_VALUES: frozenset = frozenset({None, "", "null", "None", "NULL", "N/A", "n/a"})
+
+
+def _is_null(value) -> bool:
+    """null 표기인지 확인합니다 — dict·list는 해시할 수 없어 집합과 바로 대조하지 않습니다."""
+    return (value is None or isinstance(value, str)) and value in _NULL_VALUES
+
 
 # ── 정제 엔진 ────────────────────────────────────────────────────────
 class DataRefiner:
@@ -210,7 +219,7 @@ class DataRefiner:
 
         surviving, removed_idxs = [], []
         for row, orig_idx in zip(data, orig_indices):
-            if all(v in _NULL_VALUES for v in row.values()):
+            if all(_is_null(v) for v in row.values()):
                 removed_idxs.append(orig_idx)
             else:
                 surviving.append((row, orig_idx))
@@ -240,7 +249,8 @@ class DataRefiner:
                     f"(입력 {len(data)}행, 반환 {got})"
                 )
         except Exception as e:
-            stats.custom_rule_error = str(e)
+            logger.exception("[preprocess] 커스텀 정제 규칙 실행 실패")
+            stats.custom_rule_error = f"{type(e).__name__}: {e}"
             return data, stats
 
         stats.custom_rule_applied = True
@@ -299,7 +309,7 @@ class DataRefiner:
 
         for row in data:
             for k, v in row.items():
-                if v in _NULL_VALUES:
+                if _is_null(v):
                     row[k] = self.fill_value
                     stats.filled += 1
         return data, stats

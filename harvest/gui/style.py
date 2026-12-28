@@ -13,7 +13,7 @@ from PyQt6.QtWidgets import (
 from PyQt6.QtCore import (
     Qt, QTimer, QPoint, QRect, QRectF, QSize, QByteArray, pyqtSignal, QCoreApplication, QEvent,
 )
-from PyQt6.QtGui import ( QColor, QPalette, QFontMetrics, QIcon, QPixmap, QPainter, QPolygon, QKeySequence, QCursor, QPen )
+from PyQt6.QtGui import ( QColor, QPalette, QFont, QFontMetrics, QIcon, QPixmap, QPainter, QPolygon, QKeySequence, QCursor, QPen, QAction )
 from PyQt6.QtSvg import QSvgRenderer
 
 from harvest.core import utility
@@ -60,7 +60,7 @@ class THEME:
         QHeaderView::section {{
             background: {self.BG_PRIMARY}; color: {self.TEXT_MUTED};
             border: none; border-bottom: 1px solid {self.BORDER};
-            padding: 6px 10px; font-size: 10px; letter-spacing: 1px;
+            padding: 6px 10px; font-size: 12px; letter-spacing: 1px;
         }}
         QTableWidget {{
             background: {self.BG_PRIMARY}; color: {self.TEXT_PRIMARY};
@@ -91,6 +91,7 @@ class THEME:
             border: 1px solid {self.BORDER_LIGHT}; border-radius: 4px;
             padding: 3px 6px; font-size: 12px;
         }}
+        {self.SPINBOX_ARROW_QSS}
         QCheckBox {{ color: {self.TEXT_SECONDARY}; spacing: 6px; }}
         {self._indicator_qss("QCheckBox::indicator")}
         QSplitter::handle {{
@@ -110,20 +111,42 @@ class THEME:
 
     @property
     def SPINBOX_ARROW_QSS(self) -> str:
-        """화살표 모양·색상 자체는 SpinArrowProxyStyle이 QPainter로 직접 그린다
-        (QSS의 border 기반 삼각형 기법은 이 Qt 버전에서 대각선 모서리를 깎지
-        않고 사각형을 그대로 칠해버려 실제 삼각형이 나오지 않음을 확인했다).
-        이 프로퍼티는 크기만 선언해 서브컨트롤 존재를 "복원"하는 역할만 한다 —
-        bare QWidget 선택자로 감싼 카드 컨테이너(PROXY_CARD_ENABLED_QSS/
-        PROXY_CARD_DISABLED_QSS/card_widget)는 화살표 서브컨트롤에 아무 규칙도
-        없으면 QStyleSheetStyle이 그 서브컨트롤을 아예 그리지 않는 Qt QSS
-        함정이 있어, 크기 선언이 있어야 SpinArrowProxyStyle로 그리기가 위임된다."""
+        """스핀박스 증감 버튼·화살표. 버튼에 QSS를 주면 화살표도 QSS가 그려야 해서
+        SVG 이미지를 쓴다. 셀렉터 없는 카드 QSS 안에서도 적용되도록 카드 QSS가
+        이 조각을 함께 포함한다."""
+        icon = utility.asset_path("icon").replace("\\", "/")
         return f"""
         QSpinBox::up-arrow, QDoubleSpinBox::up-arrow {{
-            width: 8px; height: 8px;
+            image: url("{icon}/spin-up.svg"); width: 8px; height: 8px;
         }}
         QSpinBox::down-arrow, QDoubleSpinBox::down-arrow {{
-            width: 8px; height: 8px;
+            image: url("{icon}/spin-down.svg"); width: 8px; height: 8px;
+        }}
+        QSpinBox::up-arrow:disabled, QDoubleSpinBox::up-arrow:disabled,
+        QSpinBox::up-arrow:off, QDoubleSpinBox::up-arrow:off {{
+            image: url("{icon}/spin-up-off.svg");
+        }}
+        QSpinBox::down-arrow:disabled, QDoubleSpinBox::down-arrow:disabled,
+        QSpinBox::down-arrow:off, QDoubleSpinBox::down-arrow:off {{
+            image: url("{icon}/spin-down-off.svg");
+        }}
+        /* 네이티브 버튼은 각진 모서리가 둥근 테두리를 덮으므로 테두리 안쪽에 맞춰 그린다 */
+        QSpinBox::up-button, QDoubleSpinBox::up-button,
+        QSpinBox::down-button, QDoubleSpinBox::down-button {{
+            subcontrol-origin: border; width: 16px; background: transparent;
+            border: none; border-left: 1px solid {self.BORDER};
+        }}
+        QSpinBox::up-button, QDoubleSpinBox::up-button {{
+            subcontrol-position: top right; margin: 1px 1px 0 0;
+            border-bottom: 1px solid {self.BORDER}; border-top-right-radius: 7px;
+        }}
+        QSpinBox::down-button, QDoubleSpinBox::down-button {{
+            subcontrol-position: bottom right; margin: 0 1px 1px 0;
+            border-bottom-right-radius: 7px;
+        }}
+        QSpinBox::up-button:hover, QDoubleSpinBox::up-button:hover,
+        QSpinBox::down-button:hover, QDoubleSpinBox::down-button:hover {{
+            background: {self.BG_HOVER};
         }}
         """
 
@@ -257,7 +280,7 @@ class THEME:
                 border: none;
                 border-bottom: 1px solid {self.BORDER};
                 padding: 6px 10px;
-                font-size: 10px;
+                font-size: 12px;
             }}
         """
 
@@ -511,6 +534,35 @@ class NoFocusDelegate(QStyledItemDelegate):
         super().paint(painter, option, index)
 
 
+class SearchLineEdit(QLineEdit):
+    """
+    한국어 IME 조합 중 글자도 즉시 검색에 반영하는 QLineEdit.
+
+    기본 QLineEdit.textChanged는 IME 조합이 확정(commit)될 때만 발생하므로
+    "수집"을 입력할 때 "수"를 누른 시점에는 신호가 오지 않습니다.
+    inputMethodEvent를 오버라이드하여 preedit(조합 중) 텍스트 변경 시에도
+    composing_changed 시그널을 emit, 실시간 검색을 가능하게 합니다.
+    필터 함수는 text()가 아니라 search_text()(확정 + 조합 중 글자)를 읽어야 합니다.
+
+    조합 완료 시 preeditString()이 ""가 되어 committed + "" = committed —
+    textChanged와 동일한 값이 전달되므로 수신 쪽은 같은 값을 다시 처리해도 안전해야 합니다.
+    """
+    composing_changed = pyqtSignal(str)   # 조합 중 포함 전체 텍스트
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._preedit = ""
+
+    def inputMethodEvent(self, event):
+        super().inputMethodEvent(event)       # 기본 IME 처리 유지 (화면 표시 등)
+        self._preedit = event.preeditString()
+        self.composing_changed.emit(self.search_text())
+
+    def search_text(self) -> str:
+        """확정된 텍스트 + 현재 조합 중인 글자."""
+        return self.text() + self._preedit
+
+
 def _filter_list_items(list_widget: QListWidget, keyword: str) -> None:
     """검색어와 텍스트가 일치하지 않는 체크리스트 항목을 숨긴다(컬럼 필터
     팝업의 검색창 전용)."""
@@ -537,7 +589,7 @@ def _build_column_filter_widget(values: list, allowed: set):
     layout.setContentsMargins(8, 8, 8, 8)
     layout.setSpacing(6)
 
-    search_box = QLineEdit()
+    search_box = SearchLineEdit()
     search_box.setPlaceholderText("값 검색")
     layout.addWidget(search_box)
 
@@ -557,6 +609,7 @@ def _build_column_filter_widget(values: list, allowed: set):
     layout.addWidget(list_widget)
 
     search_box.textChanged.connect(lambda text: _filter_list_items(list_widget, text))
+    search_box.composing_changed.connect(lambda text: _filter_list_items(list_widget, text))
     select_all_cb.toggled.connect(lambda checked: _set_all_checked(list_widget, checked))
 
     parts = Parts()
@@ -755,6 +808,7 @@ class EqualSpacingTable(QTableWidget):
     Public API
     ──────────
     fit_column(logical)          지정 컬럼 Auto-fit (더블클릭과 동일)
+    set_initial_column_weights(weights)  초기 분배를 균등 대신 컬럼별 가중치 비율로 지정
     matches_column_filters(row)  해당 행이 현재 활성 컬럼 필터를 모두 만족하는지
     clear_all_filters()          모든 컬럼 필터 초기화
     enable_header_checkbox(col)  col 헤더를 전체 선택 체크박스로 전환(필터·정렬 제외, headerCheckToggled)
@@ -812,6 +866,8 @@ class EqualSpacingTable(QTableWidget):
         self._col_padding = col_padding
         self._hscroll_handle = hscroll_handle
 
+        # 초기 분배 비율(컬럼별 가중치). None이면 균등 분배
+        self._initial_col_weights = None
         # True: 아직 사용자가 드래그한 적 없음 → 창 리사이즈 시 재분배
         self._is_equal_state = True
         # sectionResized 재진입 방지
@@ -953,7 +1009,11 @@ class EqualSpacingTable(QTableWidget):
         위젯(체크박스·버튼 등)의 크기만 보호 대상으로 삼는다 — 일반 텍스트
         셀 값은 헤더보다 짧아지는 것을 막지 않는다(헤더보다 좁아지면 Qt
         기본 elide로 "…" 표시)."""
-        hdr_fm = QFontMetrics(self.horizontalHeader().font())
+        # header().font()에는 QSS ::section의 크기·자간이 반영되지 않는다
+        hdr_font = QFont(self.horizontalHeader().font())
+        hdr_font.setPixelSize(12)
+        hdr_font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 1)
+        hdr_fm = QFontMetrics(hdr_font)
         header_item = self.horizontalHeaderItem(col)
         max_w = hdr_fm.horizontalAdvance(header_item.text() if header_item else "") + self.H_PADDING
 
@@ -994,16 +1054,24 @@ class EqualSpacingTable(QTableWidget):
             return
 
         total = self._viewport_total()
-        base_w = max(1, total // n)
+        weights = self._initial_col_weights
+        if not weights or len(weights) != n:
+            weights = [1] * n
+        weight_sum = sum(weights)
         self._resizing = True
         try:
             for c in range(n):
-                self.setColumnWidth(c, base_w)
+                self.setColumnWidth(c, max(1, total * weights[c] // weight_sum))
         finally:
             self._resizing = False
 
         self._distribute(list(range(n)), total)
         self._is_equal_state = True
+
+    def set_initial_column_weights(self, weights) -> None:
+        """초기(드래그 전) 컬럼 폭을 균등 대신 weights 비율로 분배하도록 지정한다."""
+        self._initial_col_weights = list(weights)
+        self._redistribute()
 
     # ── 드래그 핸들러 — 해당 컬럼 크기 변경 후 나머지에 재배분 ──
     def _on_section_resized(self, logical: int, old_w: int, new_w: int):
@@ -1353,67 +1421,49 @@ class EqualSpacingTable(QTableWidget):
         pos = hdr.mapToGlobal(QPoint(hdr.sectionViewportPosition(logical), hdr.height()))
         menu.exec(pos)
 
-    # ── 행 복사 ───────────────────────────────────────
-    def rows_as_text(self, rows: list) -> str:
-        """행 번호 목록을 클립보드용 문자열로 만든다 — 한 행은 셀 텍스트를 탭으로 이은 한 줄,
-        여러 행은 줄바꿈으로 잇는다(엑셀·메모장에 그대로 붙여넣을 수 있다). 숨겨진 행은 빼고,
-        정렬이 행을 실제로 재배치하므로 행 번호 순서가 곧 화면 순서다. 텍스트 아이템이 없는
-        셀(체크박스·버튼 같은 cellWidget 컬럼)은 빈 문자열이다."""
-        lines = []
-        for row in sorted(set(rows)):
-            if not 0 <= row < self.rowCount() or self.isRowHidden(row):
-                continue
-            cells = (self.item(row, col) for col in range(self.columnCount()))
-            lines.append("\t".join(item.text() if item else "" for item in cells))
-        return "\n".join(lines)
-
-    def _copy_target_rows(self, clicked_row: int | None = None) -> list:
-        """복사할 행 — 선택 모드가 있으면 선택된 행, 없으면(NoSelection) 우클릭한 행이나 현재 행."""
-        if self.selectionMode() != QTableWidget.SelectionMode.NoSelection:
-            selected = {index.row() for index in self.selectedIndexes()}
-            if selected:
-                return sorted(selected)
-        row = clicked_row if clicked_row is not None else self.currentRow()
-        return [row] if row >= 0 else []
-
+    # ── 복사 ───────────────────────────────────────
     def copy_text(self, text: str) -> None:
-        """텍스트를 클립보드에 복사하고 안내 툴팁을 띄운다 — 행 복사와 셀 복사가 공유한다."""
+        """텍스트를 클립보드에 복사하고 안내 툴팁을 띄운다 — 우클릭 Copy와 Ctrl+C가 공유한다."""
         QApplication.clipboard().setText(text)
         QToolTip.showText(QCursor.pos(), "클립보드에 복사되었습니다", self)
 
-    def copy_rows(self, rows: list | None = None) -> None:
-        """행을 클립보드에 복사한다 — rows를 생략하면 선택·현재 행이다.
-        복사할 텍스트가 없으면(대상 행 없음·숨김) 클립보드를 건드리지 않는다."""
-        text = self.rows_as_text(self._copy_target_rows() if rows is None else rows)
-        if text:
-            self.copy_text(text)
+    def copy_current_cell(self) -> None:
+        """현재 셀의 값만 클립보드에 복사한다. 현재 셀이 없거나 텍스트 아이템이 없으면
+        (cellWidget 셀·숨김 행) 클립보드를 건드리지 않는다."""
+        row, col = self.currentRow(), self.currentColumn()
+        item = self.item(row, col) if row >= 0 and col >= 0 and not self.isRowHidden(row) else None
+        if item is not None:
+            self.copy_text(item.text())
 
-    def add_copy_row_action(self, menu: QMenu, row: int) -> None:
-        """자체 우클릭 메뉴를 가진 표가 "행 복사" 항목을 덧붙인다 — 누르면 그 행을 바로 복사한다."""
-        menu.addAction("행 복사").triggered.connect(lambda: self.copy_rows([row]))
+    def add_copy_action(self, menu: QMenu, row: int, col: int) -> QAction | None:
+        """우클릭 메뉴에 "Copy" 항목을 덧붙인다 — 누르면 그 셀의 값만 복사한다.
+        텍스트 아이템이 없는 셀(체크박스·버튼 같은 cellWidget)이면 항목을 만들지 않는다."""
+        item = self.item(row, col)
+        if item is None:
+            return None
+        action = menu.addAction("Copy")
+        action.triggered.connect(lambda: self.copy_text(item.text()))
+        return action
 
     def contextMenuEvent(self, event):
-        """기본 우클릭 메뉴("행 복사") — CustomContextMenu를 쓰는 표는 이 이벤트를 받지 않고
-        자기 메뉴에서 add_copy_row_action()으로 같은 항목을 넣는다."""
+        """기본 우클릭 메뉴 — "Copy" 한 항목(클릭한 셀 값만 복사). CustomContextMenu를 쓰는
+        표는 이 이벤트를 받지 않고 자기 메뉴에서 add_copy_action()으로 같은 항목을 넣는다."""
         index = self.indexAt(event.pos())
         if not index.isValid():
             return
-        rows = self._copy_target_rows(index.row())
-        if index.row() not in rows:
-            rows = [index.row()]
         menu = QMenu(self)
         menu.setStyleSheet(self.theme.PROXY_CONTEXT_MENU_QSS)
-        label = "행 복사" if len(rows) == 1 else f"선택한 {len(rows)}개 행 복사"
-        menu.addAction(label).triggered.connect(lambda: self.copy_rows(rows))
+        if self.add_copy_action(menu, index.row(), index.column()) is None:
+            return
         menu.exec(event.globalPos())
 
     # ── Qt 이벤트 오버라이드 ──────────────────────────
     def keyPressEvent(self, event):
-        """Ctrl+C는 선택(없으면 현재) 행을 복사한다. ↑/↓로 current 행이 바뀌면 rowKeyNavigated를
+        """Ctrl+C는 현재 셀의 값만 복사한다. ↑/↓로 current 행이 바뀌면 rowKeyNavigated를
         emit한다 — NoSelection 테이블처럼 itemClicked로만 행 전환을 처리하는 화면이 키보드로도
         같은 핸들러를 재사용할 수 있게 한다(current 셀 이동·스크롤은 Qt 기본 동작이 처리)."""
         if event.matches(QKeySequence.StandardKey.Copy):
-            self.copy_rows()
+            self.copy_current_cell()
             return
         previous_row = self.currentRow()
         super().keyPressEvent(event)
@@ -1463,7 +1513,7 @@ class EqualSpacingTable(QTableWidget):
                 border-right: 1px solid {self.theme.BORDER};
                 border-bottom: 1px solid {self.theme.BORDER};
                 padding: 6px {p}px;
-                font-size: 10px; letter-spacing: 1px;
+                font-size: 12px; letter-spacing: 1px;
             }}
             QHeaderView::section:last {{
                 border-right: none;
@@ -1776,13 +1826,8 @@ class ClickableRuleRow(QWidget):
 #  스케줄 등록 다이얼로그의 정제 규칙 설정이 공유하는 빌더
 # ══════════════════════════════════════════════════════
 # 이 리스트 순서는 화면 표시(위→아래) 순서일 뿐, preprocess.DataRefiner의 실제
-# 처리 순서와는 무관하다(2026-07-17, custom_rule 체크 시 remove_null_row가
-# 자동으로 켜지는 흐름이 "위 항목이 아래 항목 때문에 반응"하는 것처럼 보여
-# UX상 어색하다는 피드백으로 custom_rule을 remove_null_row보다 위로 이동 —
-# 실제 처리 순서는 여전히 remove_null_row가 먼저다, preprocess.py 참고).
+# 처리 순서와는 무관하다(preprocess.py 참고). custom_rule은 UI 맨 아래에 둔다.
 REFINE_RULE_DEFS = [
-    ("custom_rule",      "커스텀 정제 규칙 적용",
-     "사용자 정의 정제 함수를 적용합니다."),
     ("remove_null_row",  "모든 필드 null 행 제거",
      "모든 필드가 null·빈 값인 행만 삭제합니다."),
     ("trim_whitespace",  "문자열 공백 trim",
@@ -1795,6 +1840,8 @@ REFINE_RULE_DEFS = [
      "삭제 대상 외 결측값을 지정한 값으로 대체합니다."),
     ("cast_numeric",     "숫자 타입 변환",
      "문자열로 수집된 숫자 필드를 int / float으로 변환합니다."),
+    ("custom_rule",      "커스텀 정제 규칙 적용",
+     "사용자 정의 정제 함수를 적용합니다."),
 ]
 
 

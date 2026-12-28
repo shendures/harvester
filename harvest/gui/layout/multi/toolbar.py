@@ -23,6 +23,10 @@ class GlobalToolbarMulti(GlobalToolbarSingle):
         # 문자열("OPTIONS") 기준으로 폭을 고정해 빈 값이어도 자리를 유지한다.
         label.setFixedWidth(60)
 
+    def _build_inline_keyword(self, lay):
+        """다중의 키워드 입력은 행의 "⚙" 다이얼로그가 맡는다."""
+        self._keyword_edits = {}
+
     def _build_run_controls(self, lay):
         """시작/중지·추출 설정 버튼은 만들지 않는다 — "수집 목록" 테이블의 항목별
         ▶/⚙ 버튼으로 옮겨갔다(run_btn/_output_settings_btn 자체가 생성되지 않음).

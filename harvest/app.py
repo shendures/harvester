@@ -4,17 +4,20 @@ DataCrawler v2.0  —  PyQt6
 """
 
 import ctypes
+import logging
 import sys
 from typing import NoReturn
 
 from PyQt6.QtGui import QIcon
 from PyQt6.QtNetwork import QLocalServer, QLocalSocket
-from PyQt6.QtWidgets import QApplication, QStyleFactory
+from PyQt6.QtWidgets import QApplication, QMessageBox, QStyleFactory
 
 from harvest.core import conf
 from harvest.core import utility
 from harvest.gui.layout import MainWindowSingle, theme
 from harvest.gui.style import SpinArrowProxyStyle
+
+logger = logging.getLogger(__name__)
 
 APP_ID = 'my.scrapy.collector.v0_8'
 ICON_FILENAME = "combine-harvester.ico"
@@ -107,6 +110,33 @@ def create_main_window():
     return MainWindowSingle()
 
 
+def exit_if_no_blueprint() -> None:
+    """쓸 수 있는 수집 설정이 하나도 없으면 안내하고 종료한다 — 그대로 두면 창 생성 중 TypeError."""
+    storage = conf.BlueprintStorage()
+    if any((b.get("conditions") or {}).get("method") for b in storage.list_blueprints()):
+        return
+    QMessageBox.critical(
+        None, "수집 설정 없음",
+        "수집 설정이 없거나 읽을 수 없어 프로그램을 종료합니다.\n\n"
+        f"설정 파일: {storage.file_path}\n\n"
+        "파일이 손상됐으면 지우거나 고친 뒤, scripts/create-request-info.sh(.ps1)로 만드세요.\n"
+        "exe는 이 파일을 지우고 다시 실행하면 기본 설정으로 다시 만듭니다.",
+    )
+    sys.exit(1)
+
+
+def install_excepthook(report) -> None:
+    """미포착 예외를 로그로 남긴다 — 기본 훅이면 PyQt6가 슬롯 예외 하나에 앱 전체를 종료한다.
+
+    report: (level, message)를 받는 로그 뷰어 연결(작업 스레드에서 불려도 되는 시그널 emit).
+    """
+    def _report_uncaught(exc_type, exc, traceback):
+        logger.error("미포착 예외", exc_info=(exc_type, exc, traceback))
+        report("err", f"내부 오류 — {exc_type.__name__}: {exc} (일부 처리가 빠졌을 수 있음)")
+
+    sys.excepthook = _report_uncaught
+
+
 def main():
     set_windows_app_id()
     app = QApplication(sys.argv)
@@ -117,10 +147,14 @@ def main():
         sys.exit(0)
     instance_server = start_instance_server()
 
+    exit_if_no_blueprint()
+    # 중복 실행 검사 뒤에 둔다 — 두 번째 실행이 켜져 있는 앱의 설정을 지우면 안 된다
+    conf.BlueprintStorage().reset_user_settings()
     win = create_main_window()
 
     # 창 생성 이전에 conf.py에서 쌓인 경고/오류를 로그 뷰어로 한꺼번에 전달한다.
-    conf.set_error_reporter(win.log_manager.append_log)
+    conf.set_error_reporter(win.log_manager.report.emit)
+    install_excepthook(win.log_manager.report.emit)
     instance_server.newConnection.connect(win.tray_manager.restore_window)
 
     win.show()

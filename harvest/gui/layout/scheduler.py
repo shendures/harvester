@@ -23,6 +23,7 @@ STATUS_COLOR = {"대기": AMBER, "실행 중": GREEN, "완료": BLUE, "비활성
 class SchedulerPage(QWidget, SchedulerPageTriggers):
 
     schedule_run = pyqtSignal(dict)
+    schedule_removed = pyqtSignal(str)   # 삭제·수정된 작업명 — 대기 큐에서 뺀다
 
     def __init__(self):
         super().__init__()
@@ -32,7 +33,8 @@ class SchedulerPage(QWidget, SchedulerPageTriggers):
         self.file_path = os.path.join(self.app_dir, "schedules.json")
         self.default_source = os.path.join(utility.resource_path(), "schedules.json")
 
-        self._timers: dict[int, QTimer] = {}
+        self._timers: dict[str, QTimer] = {}   # 작업명 → 타이머
+        self._save_blocked = False
         self._build()
         self._load_schedules_from_json()   # ← 앱 시작 시 저장된 스케줄 로드
         self._refresh_table()

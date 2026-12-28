@@ -18,8 +18,9 @@ logger = logging.getLogger(__name__)
 #  GUI 로그 뷰어 연결 (지연 주입)
 # ══════════════════════════════════════════════════════
 # conf.py는 순수 파이썬 모듈로 PyQt/layout/trigger를 import하지 않는다(순환참조
-# 회피). GUI가 준비되면 main.py가 set_error_reporter()로 log_manager.append_log를
-# 주입하고, 그 전에 발생한 경고/오류는 버퍼에 쌓아뒀다가 주입 시점에 한꺼번에 전달한다.
+# 회피). GUI가 준비되면 app.py가 set_error_reporter()로 log_manager.report.emit을
+# 주입하고(작업 스레드에서 보고해도 화면은 메인 스레드가 갱신), 그 전에 발생한
+# 경고/오류는 버퍼에 쌓아뒀다가 주입 시점에 한꺼번에 전달한다.
 _error_reporter: Optional[Callable[[str, str], None]] = None
 _pending_reports: list[tuple[str, str]] = []
 
@@ -144,6 +145,18 @@ def _quarantine(path: str) -> None:
         logger.error("[DataStore] 손상된 통계 이력 보존 실패: %s", e)
 
 
+def preserve_corrupt(path: str) -> bool:
+    """다음 저장이 덮어쓰기 전에 읽지 못한(일부라도) 설정 파일을 .corrupt로 복사한다."""
+    try:
+        shutil.copy2(path, path + CORRUPT_SUFFIX)
+    except OSError as e:
+        logger.error("[preserve_corrupt] 손상 파일 보존 실패: %s", e)
+        _report("err", f"손상된 설정 파일 보존 실패 — 이번 실행에서는 저장하지 않음: {path}")
+        return False
+    _report("warn", f"읽지 못한 설정 원본 보존: {path + CORRUPT_SUFFIX}")
+    return True
+
+
 # ══════════════════════════════════════════════════════
 #  SHARED DATA STORE  (크롤 결과 / 스케줄 공유)
 # ══════════════════════════════════════════════════════
@@ -222,7 +235,7 @@ class DataStore:
             logger.warning("[DataStore] update_schedule_status: 유효하지 않은 인덱스 타입 (%s)", type(idx))
             return
         if 0 <= idx < len(self._schedules):
-            self._schedules[idx]["status"] = status
+            self._schedules[idx]["schedule"]["status"] = status
         else:
             logger.warning("[DataStore] update_schedule_status: 범위를 벗어난 인덱스 (%d / %d)", idx, len(self._schedules))
 
@@ -359,6 +372,7 @@ class BlueprintStorage(_LazyInitSingleton):
         # 수집 정보 로드 — 항상 list[dict]로 정규화하고, 그중 하나를
         # "활성 블루프린트"로 가리킨다. read()는 기존 계약(단일 dict 반환)을
         # 유지하되 활성 블루프린트를 반환한다.
+        self._save_blocked = False
         self._blueprints = self._load()
         self._active_seq_no = self._blueprints[0].get("seq_no")
 
@@ -404,7 +418,7 @@ class BlueprintStorage(_LazyInitSingleton):
             else:
                 logger.error("[BlueprintStorage] 지원하지 않는 JSON 루트 타입: %s", type(raw))
                 _report("err", "수집 설정 형식 오류 — 기본값으로 초기화")
-                return [self._ensure_seq_no(self._safe_fallback(), 0, [])]
+                return self._damaged(target)
 
             validated = []
             for i, item in enumerate(candidates):
@@ -417,17 +431,24 @@ class BlueprintStorage(_LazyInitSingleton):
             if not validated:
                 logger.error("[BlueprintStorage] 유효한 블루프린트 없음, 기본값 사용")
                 _report("err", "사용 가능한 수집 설정 없음 — 기본값으로 초기화")
-                return [self._ensure_seq_no(self._safe_fallback(), 0, [])]
+                return self._damaged(target)
+            if len(validated) < len(candidates):
+                self._save_blocked = not preserve_corrupt(target)
             return validated
 
         except json.JSONDecodeError as e:
             logger.error("[BlueprintStorage] JSON 파싱 실패 (%s): %s", target, e)
             _report("err", "수집 설정 파일 손상 — 기본값으로 초기화")
-            return [self._ensure_seq_no(self._safe_fallback(), 0, [])]
+            return self._damaged(target)
         except Exception as e:
             logger.error("[BlueprintStorage] 로드 실패: %s", e)
             _report("err", "수집 설정 로드 실패 — 기본값으로 초기화")
-            return [self._ensure_seq_no(self._safe_fallback(), 0, [])]
+            return self._damaged(target)
+
+    def _damaged(self, target: str) -> list:
+        """읽지 못한 원본을 보존하고 기본값 블루프린트를 돌려준다."""
+        self._save_blocked = not preserve_corrupt(target)
+        return [self._ensure_seq_no(self._safe_fallback(), 0, [])]
 
     @staticmethod
     def _ensure_seq_no(item: dict, index: int, accepted: list) -> dict:
@@ -537,7 +558,7 @@ class BlueprintStorage(_LazyInitSingleton):
     def update_settings(self, seq_no, **patch) -> None:
         """seq_no 블루프린트에 patch(예: collect_settings=..., output_settings=...)를
         병합하고 즉시 파일에 저장한다 — "⚙" 다이얼로그의 "적용"처럼 값을 확정하는
-        시점에 호출해, 앱을 재시작해도 마지막으로 설정한 값이 그대로 표출되게 한다."""
+        시점에 호출해, 실행 중에는 마지막으로 설정한 값이 표출되게 한다(다음 시작 때 지워진다)."""
         target = self._find(seq_no)
         if target is None:
             logger.warning("[BlueprintStorage] update_settings: 존재하지 않는 seq_no (%s)", seq_no)
@@ -545,14 +566,26 @@ class BlueprintStorage(_LazyInitSingleton):
         target.update(patch)
         self.save()
 
+    def reset_user_settings(self) -> None:
+        """화면에서 저장한 설정을 모두 지운다 — 앱 시작 때 한 번, 중복 실행 검사 뒤에 호출한다."""
+        removed = [b.pop(key) for b in self._blueprints for key in USER_SETTING_KEYS if key in b]
+        if removed:
+            self.save()
+
     def save(self) -> None:
         """현재 메모리의 전체 블루프린트 리스트를 request_info.json에 그대로 저장한다."""
+        if self._save_blocked:
+            _report("err", "수집 설정 저장 안 함 — 손상된 원본을 보존하지 못함")
+            return
         try:
-            with open(self.file_path, "w", encoding="utf-8") as f:
+            with utility.atomic_open(self.file_path, encoding="utf-8") as f:
                 json.dump(self._blueprints, f, ensure_ascii=False, indent=4)
         except Exception as e:
             logger.error("[BlueprintStorage] 저장 실패: %s", e)
 
+
+# 화면에서 저장하는 블루프린트 키 — 앱을 시작할 때마다 지운다.
+USER_SETTING_KEYS = ("collect_settings", "output_settings", "keywords", "refine_settings")
 
 # 수집 설정("수집 & 저장 설정" 카드 / 다중의 "⚙" 다이얼로그) 기본값 — 블루프린트에
 # collect_settings가 저장돼 있지 않은 최초 실행/신규 블루프린트에 쓰인다.

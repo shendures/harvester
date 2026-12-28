@@ -1,17 +1,18 @@
 # layout/single/monitor.py
 
 from harvest.core import customized_settings
+from harvest.core.preprocess import custom_rule_exists
 
 from PyQt6.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QLineEdit,
+    QWidget, QVBoxLayout, QHBoxLayout,
     QTabWidget, QCheckBox, QTableWidgetItem,
 )
 from PyQt6.QtCore import Qt, QSize
 from PyQt6.QtGui import QColor
 
 from harvest.gui.trigger import MonitorPageTriggers
-from harvest.gui.trigger.common import _sync_custom_rule_checkbox, ROW_ORIGIN_ROLE
-from harvest.gui.style import EqualSpacingTable, build_refine_rule_rows, _load_svg_icon, Divider
+from harvest.gui.trigger.common import _sync_custom_rule_checkbox, _set_custom_rule_row_visible, ROW_ORIGIN_ROLE
+from harvest.gui.style import SearchLineEdit, EqualSpacingTable, build_refine_rule_rows, _load_svg_icon, Divider
 from ..common import (
     parts, build_scroll_body, build_stat_summary_card,
     build_popup_dialog, build_master_detail_splitter,
@@ -127,10 +128,11 @@ class MonitorPageSingle(QWidget, MonitorPageTriggers, ActiveBlueprintMixin):
 
         tbl_ctrl = QHBoxLayout()
 
-        self.search_box = QLineEdit()
+        self.search_box = SearchLineEdit()
         self.search_box.setPlaceholderText("🔍 검색")
         self.search_box.setFixedWidth(220)
         self.search_box.textChanged.connect(self._apply_filter)
+        self.search_box.composing_changed.connect(self._apply_filter)
         tbl_ctrl.addWidget(self.search_box)
 
         self.count_lbl = parts.count_badge("0 rows", ACCENT_LIGHT)
@@ -204,6 +206,13 @@ class MonitorPageSingle(QWidget, MonitorPageTriggers, ActiveBlueprintMixin):
         self.fill_null_input.setText(self._fill_null_value)
         self.drop_columns_summary_lbl = result["drop_columns_summary_lbl"]
 
+        # 정제 스크립트가 있는 블루프린트에서만 "커스텀 정제 규칙 적용" 행을 보여 준다
+        seq_no = self._active_blueprint_info().get("seq_no")
+        _set_custom_rule_row_visible(
+            self._rule_checkboxes,
+            bool(seq_no) and custom_rule_exists(seq_no),
+        )
+
         # 커스텀 정제 규칙 체크 시 규칙 ①③④(remove_null_row/trim_whitespace/
         # remove_duplicate)를 자동으로 켬 (fill_null 제외, 2026-07-17. 해제 시에는 영향 없음)
         self._rule_checkboxes["custom_rule"].stateChanged.connect(self._on_custom_rule_toggled)
@@ -245,10 +254,11 @@ class MonitorPageSingle(QWidget, MonitorPageTriggers, ActiveBlueprintMixin):
         rtcw, rtc = parts.card_widget("정제 데이터 (REFINED)")
         ref_ctrl = QHBoxLayout()
 
-        self.refined_search_box = QLineEdit()
+        self.refined_search_box = SearchLineEdit()
         self.refined_search_box.setPlaceholderText("🔍 검색")
         self.refined_search_box.setFixedWidth(220)
         self.refined_search_box.textChanged.connect(self._apply_refined_filter)
+        self.refined_search_box.composing_changed.connect(self._apply_refined_filter)
         ref_ctrl.addWidget(self.refined_search_box)
 
         self.refined_count_lbl = parts.count_badge("— rows", GREEN)
@@ -295,10 +305,11 @@ class MonitorPageSingle(QWidget, MonitorPageTriggers, ActiveBlueprintMixin):
         # 한쪽에 속하지 않으면서도 그 둘과 같은 영역에 있다는 인상을 주기 위함.
         popout_row = QHBoxLayout()
 
-        self.cmp_search_box = QLineEdit()
+        self.cmp_search_box = SearchLineEdit()
         self.cmp_search_box.setPlaceholderText("🔍 검색")
         self.cmp_search_box.setFixedWidth(220)
         self.cmp_search_box.textChanged.connect(self._apply_compare_filter)
+        self.cmp_search_box.composing_changed.connect(self._apply_compare_filter)
         popout_row.addWidget(self.cmp_search_box)
         popout_row.addStretch()
         cmp_popout_btn = parts.outline_btn("")
@@ -510,10 +521,3 @@ class MonitorPageSingle(QWidget, MonitorPageTriggers, ActiveBlueprintMixin):
         # needs_cleaning과 스크립트 존재 여부를 함께 봐서 무조건 강제 재설정하는
         # 별도 규칙을 쓰므로 이 규칙과는 다르다 — 단, 최초 진입은 경고 없이).
         _sync_custom_rule_checkbox(self._current_task.get("seq_no"), self._rule_checkboxes)
-
-        if not self._collected_data:
-            # EXTRACT 버튼 클릭이 아닌 수집 완료 후 자동 호출이므로 모달 대신 로그만 남긴다
-            lm = getattr(self.window(), "log_manager", None)
-            if lm:
-                lm.append_log("warn", "수집 데이터 없음 — 추출/정제 건너뜀")
-            return

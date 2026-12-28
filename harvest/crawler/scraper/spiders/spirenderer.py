@@ -38,7 +38,9 @@ class HtmlSeleniumSpider(BaseExtractorSpider):
             conditions = self.request_info["conditions"]
             seq_no = self.request_info["seq_no"]
 
-            self.driver = engine.set_chrome_webdriver()
+            self.driver = engine.set_chrome_webdriver(
+                headless=self.settings.getbool("SELENIUM_HEADLESS"),
+            )
 
             # 로그인 인증이 필요하면, engine.get_scrapy_request()로 타겟 URL 요청을
             # 만들기 전에 반드시 먼저 로그인을 완료합니다. (로그인 전에 인증이
@@ -49,11 +51,12 @@ class HtmlSeleniumSpider(BaseExtractorSpider):
 
             url_list = glean.get_grains(self.request_info)
             for url in url_list:
-                yield engine.get_scrapy_request(url, conditions, callback=self.parse)
+                yield self.build_start_request(url, callback=self.parse)
                 self.logger.info(f'➡️ 요청 예약 완료: URL {url}')
 
         except Exception as e:
             self.logger.error('Exception during start_requests: %s', e)
+            engine.report_not_started(f"브라우저 실행 또는 요청 생성 오류: {e}")
 
     def _try_login(self, conditions, seq_no) -> bool:
         """로그인이 필요 없는 사이트는 즉시 True. 필요한 사이트는 login/{seq_no}.py로
@@ -108,7 +111,7 @@ class HtmlSeleniumSpider(BaseExtractorSpider):
 
             loader = engine.set_item_loader(response, self.request_info, result)
 
-            yield loader.load_item()
+            yield from self.emit_page(response, result, loader.load_item())
 
         except IndexError as e:
             self.logger.error('IndexError : %s at %s', e, response.url)
