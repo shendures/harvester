@@ -10,7 +10,7 @@ from typing import NoReturn
 
 from PyQt6.QtGui import QIcon
 from PyQt6.QtNetwork import QLocalServer, QLocalSocket
-from PyQt6.QtWidgets import QApplication, QStyleFactory
+from PyQt6.QtWidgets import QApplication, QMessageBox, QStyleFactory
 
 from harvest.core import conf
 from harvest.core import utility
@@ -110,6 +110,21 @@ def create_main_window():
     return MainWindowSingle()
 
 
+def exit_if_no_blueprint() -> None:
+    """쓸 수 있는 수집 설정이 하나도 없으면 안내하고 종료한다 — 그대로 두면 창 생성 중 TypeError."""
+    storage = conf.BlueprintStorage()
+    if any((b.get("conditions") or {}).get("method") for b in storage.list_blueprints()):
+        return
+    QMessageBox.critical(
+        None, "수집 설정 없음",
+        "수집 설정이 없거나 읽을 수 없어 프로그램을 종료합니다.\n\n"
+        f"설정 파일: {storage.file_path}\n\n"
+        "파일이 손상됐으면 지우거나 고친 뒤, scripts/create-request-info.sh(.ps1)로 만드세요.\n"
+        "exe는 이 파일을 지우고 다시 실행하면 기본 설정으로 다시 만듭니다.",
+    )
+    sys.exit(1)
+
+
 def install_excepthook(report) -> None:
     """미포착 예외를 로그로 남긴다 — 기본 훅이면 PyQt6가 슬롯 예외 하나에 앱 전체를 종료한다.
 
@@ -132,6 +147,7 @@ def main():
         sys.exit(0)
     instance_server = start_instance_server()
 
+    exit_if_no_blueprint()
     # 중복 실행 검사 뒤에 둔다 — 두 번째 실행이 켜져 있는 앱의 설정을 지우면 안 된다
     conf.BlueprintStorage().reset_user_settings()
     win = create_main_window()
