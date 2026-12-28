@@ -127,6 +127,9 @@ celerybeat.pid
 .env
 .venv
 env/
+# 위 env/ 규칙은 가상환경용 — 접속 설정 모듈은 추적하고 접속 정보만 뺀다
+!/harvest/config/env/
+/harvest/config/env/database.ini
 venv/
 ENV/
 env.bak/
